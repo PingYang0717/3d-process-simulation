@@ -1,0 +1,44 @@
+{
+ "sub": "yield",
+ "scale": 3,
+ "tag": "base",
+ "at": "2026-12-12T06:22:34.197Z",
+ "node": "v22.23.4",
+ "result": [
+  {
+   "name": "Poly 外推 1",
+   "yields": 1,
+   "maxRulesGapMs": 166.1,
+   "commitGapMs": 98.6,
+   "maxGapMs": 159.3
+  },
+  {
+   "name": "fin 外推 1",
+   "yields": 1,
+   "maxRulesGapMs": 158.6,
+   "commitGapMs": 217.5,
+   "maxGapMs": 320.9
+  },
+  {
+   "name": "fin 平移 1",
+   "yields": 1,
+   "maxRulesGapMs": 705.8,
+   "commitGapMs": 827.7,
+   "maxGapMs": 827.7
+  },
+  {
+   "name": "fin 側面外推 3",
+   "yields": 3,
+   "maxRulesGapMs": 435.9,
+   "commitGapMs": 407.8,
+   "maxGapMs": 521.9
+  },
+  {
+   "name": "fin 平移 8",
+   "yields": 8,
+   "maxRulesGapMs": 688.5,
+   "commitGapMs": 511.4,
+   "maxGapMs": 766.9
+  }
+ ]
+}

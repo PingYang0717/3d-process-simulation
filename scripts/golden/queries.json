@@ -1,0 +1,19 @@
+{
+ "case": "queries",
+ "model": {
+  "demo": 1,
+  "scale": 1
+ },
+ "items": {
+  "handles(140)": "836c5d0a59f230b31b2c0137",
+  "slice-0": "80528c7ed85d181f555478c7",
+  "slice-preview-0": "89dcb0511c2f3fb339d76c13",
+  "slice-1": "972eefe501a4928769e1541a",
+  "slice-preview-1": "ec9a7006c508e98cc24ba02a",
+  "slice-2": "0c151cbcbb7c8c53ef315c37",
+  "slice-preview-2": "ab6a4ec03e411d408e65e2fd",
+  "vti": "5d1a0aa0b817e73e0125fcbd",
+  "npy": "16e919b25a35fbfb56114f6b",
+  "rays(1000)": "d217383a203bd01f146eef28"
+ }
+}

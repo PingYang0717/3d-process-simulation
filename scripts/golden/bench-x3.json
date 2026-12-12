@@ -1,0 +1,170 @@
+{
+ "case": "bench-x3",
+ "model": {
+  "demo": 1,
+  "scale": 3
+ },
+ "keys": false,
+ "steps": [
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "push",
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "n": 1,
+     "keys": [
+      "c9"
+     ]
+    }
+   },
+   "p": {
+    "voxels": "8d3c46907d7fce0502a9c3af",
+    "structs": "02a7462e76142d7caaa7cebf",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "f88b4aa3266b98fc1b7d3d40",
+    "structs": "50d4a301a829055e82024569",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "push",
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "n": 1,
+     "keys": [
+      "c0"
+     ]
+    }
+   },
+   "p": {
+    "voxels": "141595d63fe59b429b469bb0",
+    "structs": "7dd63ed96fcc1bda50bfeef4",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "f88b4aa3266b98fc1b7d3d40",
+    "structs": "50d4a301a829055e82024569",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "translate",
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "n": 1,
+     "keys": [
+      "c0"
+     ]
+    }
+   },
+   "p": {
+    "voxels": "46bb302d041858b0a183f1b8",
+    "structs": "9e1573539904122bfaa78035",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "f88b4aa3266b98fc1b7d3d40",
+    "structs": "50d4a301a829055e82024569",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "push",
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "n": 3,
+     "keys": [
+      "c0"
+     ]
+    }
+   },
+   "p": {
+    "voxels": "64364474fece8c7395c17194",
+    "structs": "73b5b2d1e81c5332928be261",
+    "step": "5c80b86975c31468c76c9141"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "f88b4aa3266b98fc1b7d3d40",
+    "structs": "50d4a301a829055e82024569",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "translate",
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "n": 8,
+     "keys": [
+      "c0"
+     ]
+    }
+   },
+   "p": {
+    "voxels": "8280804a7c1b8d50b2e319a9",
+    "structs": "aa7dd8bcc374d6207cb9c74d",
+    "step": "78c3a7ab7255448178ea0963"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "f88b4aa3266b98fc1b7d3d40",
+    "structs": "50d4a301a829055e82024569",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  }
+ ]
+}

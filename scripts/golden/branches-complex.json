@@ -1,0 +1,113 @@
+{
+ "case": "branches-complex",
+ "model": {
+  "demo": 2,
+  "scale": 1
+ },
+ "keys": true,
+ "steps": [
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "push",
+     "keys": [
+      "c41"
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "n": -11
+    }
+   },
+   "p": {
+    "voxels": "99abacaa1d9ea0bee2b515c4",
+    "structs": "0230b2505d5875ece965acc9",
+    "keys": "4c0c96ad3e82f3bf3fb94693",
+    "step": "275aa55e67e64d033f8bb945"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "672a85b3fab24d48376a5fcf",
+    "structs": "706a4bff80ed2f213bee229a",
+    "keys": "f1d34d74f196a8235bc16dc8",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "push",
+     "keys": [
+      "c42"
+     ],
+     "dir": [
+      -1,
+      0,
+      0
+     ],
+     "n": -13
+    }
+   },
+   "p": {
+    "voxels": "d14f5d2fb4f8f653881bec5c",
+    "structs": "7689092aaa5c5e97378159fa",
+    "keys": "eacb4618856e92d417586609",
+    "step": "e9598dee18dcb466d74ae769"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "672a85b3fab24d48376a5fcf",
+    "structs": "706a4bff80ed2f213bee229a",
+    "keys": "f1d34d74f196a8235bc16dc8",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "apply",
+    "op": {
+     "kind": "translate",
+     "keys": [
+      "c1",
+      "c11"
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "n": 1
+    }
+   },
+   "p": {
+    "voxels": "47bc73498181b9c2922edccc",
+    "structs": "fdcdae2baaa0bcfbbf19862b",
+    "keys": "58d9d0a70adf42b2d432394e",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  },
+  {
+   "a": {
+    "t": "undo"
+   },
+   "p": {
+    "voxels": "672a85b3fab24d48376a5fcf",
+    "structs": "706a4bff80ed2f213bee229a",
+    "keys": "f1d34d74f196a8235bc16dc8",
+    "step": "db18250e6c409177f311f8d3"
+   }
+  }
+ ]
+}

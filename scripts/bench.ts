@@ -1,0 +1,205 @@
+// 量測（plan v25 工作包 1.4）：npm run bench -- step|mesh|yield [scale] [--tag 名稱]
+// 結果寫入 bench/results/v25-<tag>-<子命令>.json（tag 預設 cur；第一次跑用 --tag base 當改前基準）。
+import { mkdirSync, writeFileSync } from 'node:fs';
+import type { Doc } from '../src/core/doc';
+import { runOp, blockKey } from '../src/core/edit/engine';
+import { rowStats } from '../src/core/edit/rows';
+import { candidateTiles, chunkCodes, chunkSkippable } from '../src/core/mesh/faces';
+import { chunkKey, chunkVec, greedyChunk } from '../src/core/mesh/greedy';
+import { MeshPlanner, chunkSizeFor } from '../src/core/mesh/planner';
+import { updateStats } from '../src/core/struct/update';
+import type { Vec3 } from '../src/core/types';
+import { BENCH_OPS, firstOfMat, loadDoc, volumeOf } from './checks/cases';
+
+const args = process.argv.slice(2);
+const flag = (name: string, def: string) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : def;
+};
+const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
+const sub = pos[0] ?? 'step';
+const scale = Number(pos[1] ?? 3);
+const tag = flag('tag', 'cur');
+const reps = Number(flag('reps', '3'));
+const median = (a: number[]) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+function opOf(doc: Doc, b: (typeof BENCH_OPS)[number]) {
+  return { ...b.op, keys: [firstOfMat(doc, b.mat)] };
+}
+
+function step(doc: Doc) {
+  const out: Record<string, unknown>[] = [];
+  for (const b of BENCH_OPS) {
+    const runs: Record<string, number>[] = [];
+    let phases: Record<string, number> = {};
+    for (let i = 0; i < reps; i++) {
+      rowStats.rows = 0;
+      rowStats.cells = 0;
+      updateStats.phases = {};
+      const t = performance.now();
+      const r = doc.apply(opOf(doc, b));
+      const total = performance.now() - t;
+      const m = doc.metrics;
+      runs.push({ total, rules: m.rulesMs, commit: m.commitMs, struct: m.structMs, history: m.historyMs, reads: m.reads, changed: m.changedCells, bricks: m.bricks, rows: rowStats.rows, frags: m.frags, voteCells: updateStats.voteCells, votePairs: (updateStats as { votePairs?: number }).votePairs ?? 0, done: r.done });
+      if (i === Math.floor(reps / 2)) phases = { ...updateStats.phases };
+      doc.undo();
+    }
+    const med = (k: string) => median(runs.map((x) => x[k]));
+    const row = {
+      name: b.name,
+      totalMs: r1(med('total')),
+      rulesMs: r1(med('rules')),
+      commitMs: r1(med('commit')),
+      structMs: r1(med('struct')),
+      historyMs: r1(med('history')),
+      reads: runs[0].reads,
+      changed: runs[0].changed,
+      ratio: r1(runs[0].reads / Math.max(1, runs[0].changed)),
+      bricks: runs[0].bricks,
+      rows: runs[0].rows,
+      frags: runs[0].frags,
+      voteCells: runs[0].voteCells,
+      votePairs: runs[0].votePairs,
+      done: runs[0].done,
+      phases: Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, r1(v / 1)])),
+    };
+    console.log(`${b.name}：合計 ${row.totalMs}（規則 ${row.rulesMs}、提交 ${row.commitMs}、名牌 ${row.structMs}、歷史 ${row.historyMs}）ms；讀 ${row.reads.toLocaleString()}／改 ${row.changed.toLocaleString()}（${row.ratio} 倍）；換 ${row.bricks} 塊磚、動 ${row.rows.toLocaleString()} 排；名牌各階段 ${Object.entries(row.phases).map(([k, v]) => `${k}:${v}`).join(' ')}；投票逐格 ${row.voteCells.toLocaleString()}、成對 ${row.votePairs}`);
+    out.push(row);
+  }
+  return out;
+}
+
+/** 照 owner 的 prepChunk：選取圖層的網格塊要不要讀格子。 */
+export const selectionNeedsRead = (_planner: MeshPlanner, _doc: Doc, _sel: Set<number>, _key: number) => true;
+
+function mesh(doc: Doc) {
+  const v = volumeOf({ demo: 1, scale });
+  const n = chunkSizeFor(v.X * v.Y * v.Z);
+  const planner = new MeshPlanner(n);
+  const view = { hidden: new Uint8Array(256), selection: new Set<number>() };
+  const src = () => ({ pool: doc.pool, table: doc.cur, st: doc.st });
+  const prepSel = (list: Vec3[], sel: Set<number>) => {
+    let prepMs = 0;
+    let mergeMs = 0;
+    let read = 0;
+    for (const [cx, cy, cz] of list) {
+      let t = performance.now();
+      if (!sel.size || chunkSkippable(doc.cur, n, cx, cy, cz) || !selectionNeedsRead(planner, doc, sel, chunkKey(cx, cy, cz))) {
+        prepMs += performance.now() - t;
+        continue;
+      }
+      read++;
+      const tiles = candidateTiles(doc.cur, n, cx, cy, cz);
+      const codes = chunkCodes('selection', src(), { hidden: view.hidden, selection: sel }, n, cx, cy, cz);
+      prepMs += performance.now() - t;
+      t = performance.now();
+      greedyChunk(codes, n, chunkKey(cx, cy, cz), [cx * n, cy * n, cz * n], tiles);
+      mergeMs += performance.now() - t;
+    }
+    return { prepMs, mergeMs, read };
+  };
+  const out: Record<string, unknown>[] = [];
+  for (const b of BENCH_OPS) {
+    const runs: Record<string, number>[] = [];
+    for (let i = 0; i < reps; i++) {
+      const op = opOf(doc, b);
+      const before = new Set(op.keys.map((k) => doc.st.idOfKey(k)));
+      const present = planner.selection(doc.st, before).map(([x, y, z]) => chunkKey(x, y, z));
+      const r = doc.apply(op);
+      const chunks = planner.afterStep(r.changes);
+      // 主圖層
+      let mainPrep = 0;
+      let mainMerge = 0;
+      let mainCount = 0;
+      for (const [cx, cy, cz] of chunks) {
+        let t = performance.now();
+        if (chunkSkippable(doc.cur, n, cx, cy, cz)) {
+          mainPrep += performance.now() - t;
+          continue;
+        }
+        mainCount++;
+        const tiles = candidateTiles(doc.cur, n, cx, cy, cz);
+        const codes = chunkCodes('main', src(), view, n, cx, cy, cz);
+        mainPrep += performance.now() - t;
+        t = performance.now();
+        greedyChunk(codes, n, chunkKey(cx, cy, cz), [cx * n, cy * n, cz * n], tiles);
+        mainMerge += performance.now() - t;
+      }
+      // 選取圖層：選的是被操作的那個結構（key 延續；id 會變 → 新舊選取都排）
+      const after = new Set(op.keys.map((k) => doc.st.idOfKey(k)).filter((x) => x >= 0));
+      const sel = [...planner.selection(doc.st, [...before, ...after]), ...present.map(chunkVec)];
+      const seen = new Set<number>();
+      const list = [...chunks, ...sel].filter(([x, y, z]) => {
+        const k = chunkKey(x, y, z);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      const s = prepSel(list, after);
+      runs.push({ chunks: chunks.length, mainCount, mainPrep, mainMerge, selChunks: list.length, selRead: s.read, selPrep: s.prepMs, selMerge: s.mergeMs });
+      doc.undo();
+    }
+    const med = (k: string) => r1(median(runs.map((x) => x[k])));
+    const row = { name: b.name, chunks: runs[0].chunks, mainChunks: runs[0].mainCount, mainPrepMs: med('mainPrep'), mainMergeMs: med('mainMerge'), selChunks: runs[0].selChunks, selRead: runs[0].selRead, selPrepMs: med('selPrep'), selMergeMs: med('selMerge'), selTotalMs: r1(med('selPrep') + med('selMerge')) };
+    console.log(`${b.name}：主圖層 ${row.mainChunks}/${row.chunks} 塊，準備 ${row.mainPrepMs}、合併 ${row.mainMergeMs} ms；選取圖層排 ${row.selChunks} 塊、讀格子 ${row.selRead} 塊，準備 ${row.selPrepMs}、合併 ${row.selMergeMs}，合計 ${row.selTotalMs} ms`);
+    out.push(row);
+  }
+  // 點選 Poly
+  {
+    const id = doc.st.idOfKey(firstOfMat(doc, 6));
+    const sel = new Set([id]);
+    const list = planner.selection(doc.st, sel);
+    const runs = Array.from({ length: reps }, () => prepSel(list, sel));
+    const row = { name: '點選 Poly', selChunks: list.length, selRead: runs[0].read, selPrepMs: r1(median(runs.map((x) => x.prepMs))), selMergeMs: r1(median(runs.map((x) => x.mergeMs))) };
+    console.log(`點選 Poly：選取圖層 ${row.selChunks} 塊、讀格子 ${row.selRead} 塊，準備 ${row.selPrepMs}、合併 ${row.selMergeMs} ms`);
+    out.push(row);
+  }
+  return { chunkSize: n, ops: out };
+}
+
+/** 用產生器跑一步：相鄰兩次讓出的最長間隔（提交還不會讓出時，整段提交算一個間隔）。 */
+function yields(doc: Doc) {
+  const out: Record<string, unknown>[] = [];
+  for (const b of BENCH_OPS) {
+    const gaps: number[] = [];
+    for (let i = 0; i < reps; i++) {
+      const op = opOf(doc, b);
+      const { ov, tags, ids } = doc.overlay(op.keys);
+      const alive = tags.map(() => true);
+      let maxRules = 0;
+      let n = 0;
+      let t = performance.now();
+      const g = runOp(ov, op, tags, alive);
+      let r = g.next();
+      while (!r.done) {
+        const now = performance.now();
+        maxRules = Math.max(maxRules, now - t);
+        n++;
+        t = performance.now();
+        r = g.next();
+      }
+      const now = performance.now();
+      maxRules = Math.max(maxRules, now - t);
+      t = performance.now();
+      doc.commit(ov, op, r.value.done, blockKey(doc.st, ov, r.value.stop), ids);
+      const commit = performance.now() - t;
+      gaps.push(Math.max(maxRules, commit));
+      if (i === 0) out.push({ name: b.name, yields: n, maxRulesGapMs: r1(maxRules), commitGapMs: r1(commit) });
+      doc.undo();
+    }
+    const row = out[out.length - 1] as Record<string, number>;
+    row.maxGapMs = r1(median(gaps));
+    console.log(`${b.name}：讓出 ${row.yields} 次；規則最長間隔 ${row.maxRulesGapMs} ms、提交 ${row.commitGapMs} ms；最長間隔（中位數）${row.maxGapMs} ms`);
+  }
+  return out;
+}
+
+const t0 = performance.now();
+const doc = loadDoc({ demo: 1, scale });
+console.log(`載入 ×${scale}：${((performance.now() - t0) / 1000).toFixed(1)} s；${sub}，每個操作 ${reps} 次取中位數`);
+const result = sub === 'mesh' ? mesh(doc) : sub === 'yield' ? yields(doc) : step(doc);
+mkdirSync('bench/results', { recursive: true });
+const file = `bench/results/v25-${tag}-${sub}.json`;
+writeFileSync(file, JSON.stringify({ sub, scale, tag, at: new Date().toISOString(), node: process.version, result }, null, 1) + '\n');
+console.log(`→ ${file}`);

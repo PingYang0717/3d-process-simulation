@@ -32,6 +32,8 @@ export class Overlay {
   private lu = 0;
   /** 讀了幾格（bench 用）。 */
   reads = 0;
+  /** 排快取（plan v25 工作包 8；內容由 rows.ts 管）。rollback 一律清掉。 */
+  rowCache: unknown = null;
 
   constructor(
     readonly pool: Pool,
@@ -194,6 +196,7 @@ export class Overlay {
       this.bounds = lv.bounds;
     }
     this.lk = NaN;
+    this.rowCache = null;
   }
 
   /** 丟掉 cp 以上的 checkpoint，保留目前的內容。 */

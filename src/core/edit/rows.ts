@@ -67,6 +67,8 @@ let cpN = 0;
 interface CpBuf {
   a: Int32Array;
   n: number;
+  /** 排快取還在用（工作包 8）：不放回緩衝池。 */
+  pinned?: boolean;
 }
 const freeBufs: CpBuf[] = [];
 const takeBuf = (): CpBuf => freeBufs.pop() ?? { a: new Int32Array(3 * 8192), n: 0 };
@@ -80,7 +82,7 @@ const keepBuf = (b: CpBuf) => {
 };
 /** 用完的 pushCuts 結果：變化點緩衝放回（給下一次 pushCuts 用）。 */
 export function releaseRows(r: Rows) {
-  freeBufs.push(r.cb);
+  if (!r.cb.pinned) freeBufs.push(r.cb);
 }
 
 function cpPush(p: number, m: number, t: number) {
@@ -158,6 +160,185 @@ export function walk(ov: Overlay, a: number, u: number, w: number, c: number, s:
   walkAir = air;
   walkCp0 = cp0;
   walkCpN = (cpN - cp0) / 3;
+  return q;
+}
+
+/**
+ * 排快取（plan v25 工作包 8）：拖多格時，上一格寫完之後這一排的內容可以從上一格的變化點推出來，不必再讀格子。
+ * - 外推一格之後：切口到終點整段往外移一格（終點＝內容外框外一格，一定是空氣）→ 下一格的變化點＝上一格的 + s，
+ *   終點以外原本是空氣；外框被撐大時補一個「空氣」的變化點。
+ * - 內縮一格之後：切口外一格到終點整段往內移一格 → 新切口（舊切口 − s）真的讀一格當起點，舊切口那一格和舊的 c + s 比一次，
+ *   其餘變化點 − s。
+ * 命中條件：這一格的切口正好是推算的切口；這條線在記錄之後沒有別的寫入碰到這次走的範圍（每次寫入都記 (seq, 最小, 最大)）。
+ * 上一格是碰到自己而停下、或最外面的空格不是終點的排不記（照舊真的走）。rollback 一律清掉（overlay.rowCache = null）。
+ */
+/*
+ * 預設關閉（plan v25 工作包 8 的量測結果）：fin 平移 8 每格規則時間開／關都約 400–600 ms，開了總時間 4.2 s、關掉 3.8 s。
+ * 省下的 walk（約 2.8 s → 0.3 s）全被推算、記錄、寫入日誌和多出的 GC 吃掉，剩下的 pushCuts／visit／writeShift
+ * 依計畫本來就不在快取範圍。正確性仍由 `npm run check -- edit` 開著斷言模式逐格比對，日後要再試只要改成 true。
+ */
+export const ROW_CACHE = { on: false, assert: false };
+export const rowCacheStats = { hits: 0, misses: 0 };
+
+/**
+ * 一格裡一個（選取標記, 方向）的所有排的紀錄：變化點直接指向那一格的變化點緩衝（arena，不複製），其餘欄位存成陣列。
+ */
+interface RowMap {
+  idx: Map<number, number>;
+  arena: Int32Array;
+  grow: boolean;
+  c: Int32Array;
+  E: Int32Array;
+  cp0: Int32Array;
+  cn: Int32Array;
+  seq: Int32Array;
+  n: number;
+}
+interface RowCacheState {
+  a: number;
+  seq: number;
+  /** 每條線的寫入紀錄：(seq, 最小, 最大) 三個一組。 */
+  log: Map<number, number[]>;
+  /** (選取標記, 方向) → 上一格的紀錄。 */
+  maps: Map<number, RowMap>;
+}
+
+function cacheState(ov: Overlay, a: number): RowCacheState {
+  let st = ov.rowCache as RowCacheState | null;
+  if (!st || st.a !== a) ov.rowCache = st = { a, seq: 0, log: new Map(), maps: new Map() };
+  return st;
+}
+const cacheKey = (id: number, s: number) => id * 2 + (s > 0 ? 1 : 0);
+
+function newRowMap(grow: boolean, rows: number): RowMap {
+  return { idx: new Map(), arena: CP, grow, c: new Int32Array(rows), E: new Int32Array(rows), cp0: new Int32Array(rows), cn: new Int32Array(rows), seq: new Int32Array(rows), n: 0 };
+}
+
+/** 記一筆寫入（線 r 上 [p0, p1] 這一段）。 */
+function logWrite(st: RowCacheState, r: number, p0: number, p1: number): number {
+  const seq = ++st.seq;
+  let l = st.log.get(r);
+  if (!l) st.log.set(r, (l = []));
+  l.push(seq, Math.min(p0, p1), Math.max(p0, p1));
+  return seq;
+}
+
+/** 寫完之後記下這一排（下一格用；變化點留在這一格的緩衝裡）。 */
+function remember(m: RowMap, s: number, r: number, c: number, E: number, cp0: number, cn: number, q: number, air: number, seq: number) {
+  const k = cp0 + 3 * (cn - 1);
+  // 走到終點外（沒有碰到自己）、最外面的空格就是終點、終點是空氣而且沒有標記：才推得出下一格
+  if (q !== E + s || air !== E || CP[k + 1] !== AIR || CP[k + 2] !== 0) return;
+  const j = m.n++;
+  m.idx.set(r, j);
+  m.c[j] = c;
+  m.E[j] = E;
+  m.cp0[j] = cp0;
+  m.cn[j] = cn;
+  m.seq[j] = seq;
+}
+
+/** 這一格的紀錄換成目前的（arena＝這一格的變化點緩衝；之後不放回緩衝池）。 */
+function commitRowMap(st: RowCacheState, id: number, s: number, m: RowMap, cb: CpBuf) {
+  keepBuf(cb);
+  m.arena = cb.a;
+  cb.pinned = true;
+  st.maps.set(cacheKey(id, s), m);
+}
+
+/**
+ * 用紀錄推出這一排這一格的走排結果（變化點推進 CP；回傳 q，推不出來回傳 NaN、CP 不變）。
+ * 同時設 walkAir、walkCp0、walkCpN，F 有給就記下走過的非空材質。
+ */
+function predict(ov: Overlay, rm: RowMap | undefined, st: RowCacheState, a: number, u: number, w: number, c: number, s: number, id: number, E: number, F: Uint8Array | null, r: number): number {
+  if (!rm) return NaN;
+  const j = rm.idx.get(r);
+  if (j === undefined) return NaN;
+  const ec = rm.c[j];
+  const eE = rm.E[j];
+  if (c !== (rm.grow ? ec + s : ec - s)) return NaN;
+  if (s * (E - eE) < 0) return NaN;
+  const lo = Math.min(c, E);
+  const hi = Math.max(c, E);
+  const lg = st.log.get(r);
+  const eseq = rm.seq[j];
+  if (lg) for (let i = 0; i < lg.length; i += 3) if (lg[i] > eseq && lg[i + 2] >= lo && lg[i + 1] <= hi) return NaN;
+  const L = rm.arena;
+  const b = rm.cp0[j];
+  const n = rm.cn[j];
+  const cp0 = cpN;
+  if (rm.grow) {
+    cpPush(c, L[b + 1], L[b + 2]);
+    for (let k = 1; k < n; k++) {
+      const p = L[b + 3 * k];
+      if (s * (p - eE) >= 0) break;
+      cpPush(p + s, L[b + 3 * k + 1], L[b + 3 * k + 2]);
+    }
+  } else {
+    cpPush(c, getA(ov, a, c, u, w), tagA(ov, a, c, u, w));
+    // 舊切口那一格＝舊的 c + s
+    let k = 0;
+    while (k + 1 < n && s * (L[b + 3 * (k + 1)] - (ec + s)) <= 0) k++;
+    if (L[b + 3 * k + 1] !== CP[cp0 + 1] || L[b + 3 * k + 2] !== CP[cp0 + 2]) cpPush(ec, L[b + 3 * k + 1], L[b + 3 * k + 2]);
+    for (k++; k < n; k++) cpPush(L[b + 3 * k] - s, L[b + 3 * k + 1], L[b + 3 * k + 2]);
+  }
+  // 終點以外是空氣
+  if (s * (E - eE) > 0 && (CP[cpN - 2] !== AIR || CP[cpN - 1] !== 0)) cpPush(eE + s, AIR, 0);
+  // 走的範圍 [c + s, E]：碰到自己就推不出來（照舊真的走）；最外面的空格、走過的材質
+  const cn = (cpN - cp0) / 3;
+  let air = NaN;
+  for (let k = cn - 1; k >= 0; k--) {
+    const x = k === cn - 1 ? E : CP[cp0 + 3 * (k + 1)] - s;
+    if (s * (x - (c + s)) < 0) break;
+    const m = CP[cp0 + 3 * k + 1];
+    if (CP[cp0 + 3 * k + 2] === id) {
+      cpN = cp0;
+      return NaN;
+    }
+    if (isEmpty(m)) {
+      if (Number.isNaN(air)) air = x;
+    } else if (F) F[m] = 1;
+  }
+  walkAir = air;
+  walkCp0 = cp0;
+  walkCpN = cn;
+  return E + s;
+}
+
+/** 走一排：排快取命中就用推出來的，否則真的走（斷言模式下命中時也真的走一次比對）。 */
+function walkRow(ov: Overlay, a: number, u: number, w: number, c: number, s: number, id: number, e0: number, e1: number, F: Uint8Array | null, r: number): number {
+  if (!ROW_CACHE.on) return walk(ov, a, u, w, c, s, id, e0, e1, F);
+  const st = cacheState(ov, a);
+  const E = s > 0 ? e1 : e0;
+  const Fp = ROW_CACHE.assert && F ? new Uint8Array(256) : F;
+  const q = predict(ov, st.maps.get(cacheKey(id, s)), st, a, u, w, c, s, id, E, Fp, r);
+  if (Number.isNaN(q)) {
+    rowCacheStats.misses++;
+    return walk(ov, a, u, w, c, s, id, e0, e1, F);
+  }
+  rowCacheStats.hits++;
+  if (ROW_CACHE.assert) {
+    const pAir = walkAir;
+    const p0 = walkCp0;
+    const pn = walkCpN;
+    const Fw = F ? new Uint8Array(256) : null;
+    const reads = ov.reads;
+    const qw = walk(ov, a, u, w, c, s, id, e0, e1, Fw);
+    ov.reads = reads;
+    const w0 = walkCp0;
+    const wn = walkCpN;
+    let bad = '';
+    if (qw !== q) bad = `終點 ${qw} ≠ ${q}`;
+    else if (!(walkAir === pAir || (Number.isNaN(walkAir) && Number.isNaN(pAir)))) bad = `空格 ${walkAir} ≠ ${pAir}`;
+    else if (wn !== pn) bad = `變化點 ${wn} 個 ≠ ${pn} 個`;
+    else for (let k = 0; k < 3 * wn && !bad; k++) if (CP[w0 + k] !== CP[p0 + k]) bad = `第 ${Math.floor(k / 3)} 個變化點不同`;
+    if (!bad && F) for (let m = 0; m < 256 && !bad; m++) if (Fw![m] !== Fp![m]) bad = `走過的材質 ${m} 不同`;
+    if (bad) throw new Error(`排快取斷言失敗（軸 ${a}、排 (${u}, ${w})、切口 ${c}、方向 ${s}、id ${id}）：${bad}；推算 ${Array.from(CP.subarray(p0, p0 + 3 * pn)).join(',')}；實際 ${Array.from(CP.subarray(w0, w0 + 3 * wn)).join(',')}`);
+    cpN = w0;
+    walkAir = pAir;
+    walkCp0 = p0;
+    walkCpN = pn;
+    if (F) for (let m = 0; m < 256; m++) if (Fp![m]) F[m] = 1;
+  }
   return q;
 }
 
@@ -244,16 +425,24 @@ function* structCuts(ov: Overlay, id: number, a: number, s: number): Generator<v
   for (const [k, t] of ov.tags) {
     if ((++nb & 63) === 0 && due()) yield;
     const [bx, by, bz] = bkeyVec(k);
-    for (let i = 0; i < t.length; i++) {
-      if (t[i] !== id) continue;
-      const x = bx * B + (i & 15);
-      const y = by * B + ((i >> 4) & 15);
-      const z = bz * B + (i >> 8);
-      const p = a === 0 ? x : a === 1 ? y : z;
-      const r = a === 0 ? rowKey(y, z) : a === 1 ? rowKey(x, z) : rowKey(x, y);
-      const c = cut.get(r);
-      if (c === undefined || (s > 0 ? p > c : p < c)) cut.set(r, p);
-    }
+    const bq = a === 0 ? bx : a === 1 ? by : bz;
+    const bu = a === 0 ? by : bx;
+    const bw = a === 2 ? by : bz;
+    const st = s * lstride(a);
+    const q0 = s > 0 ? 15 : 0;
+    // 磚裡的每一排從外側往內找第一格標記：一排只更新一次 cut（結果和逐格取最外側相同）
+    for (let lw = 0; lw < 16; lw++)
+      for (let lu = 0; lu < 16; lu++) {
+        let i = lidx(a, q0, lu, lw);
+        for (let lq = 0; lq < 16; lq++, i -= st) {
+          if (t[i] !== id) continue;
+          const p = bq * B + (s > 0 ? 15 - lq : lq);
+          const r = rowKey(bu * B + lu, bw * B + lw);
+          const c = cut.get(r);
+          if (c === undefined || (s > 0 ? p > c : p < c)) cut.set(r, p);
+          break;
+        }
+      }
   }
   return cut;
 }
@@ -292,7 +481,7 @@ export function* pushCuts(ov: Overlay, id: number, a: number, s: number): Genera
     order.push(r);
     const u = rowU(r);
     const w = rowW(r);
-    wq.push(walk(ov, a, u, w, c, s, id, e0, e1, F));
+    wq.push(walkRow(ov, a, u, w, c, s, id, e0, e1, F, r));
     wa.push(walkAir);
     wc.push(walkCp0, walkCpN);
   }
@@ -375,25 +564,33 @@ function* grow1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows): 
       cp0 = wc[2 * k];
       cn = wc[2 * k + 1];
     } else {
-      q = walk(ov, a, u, w, c, s, id, e0, e1, null);
+      q = walkRow(ov, a, u, w, c, s, id, e0, e1, null, r);
       air = walkAir;
       cp0 = walkCp0;
       cn = walkCpN;
     }
     rowStats.cells += Math.abs(q - c);
     if (Number.isNaN(air)) return { why: 'self', mat: getA(ov, a, q, u, w), at: posA(a, q, u, w) };
-    plan.push(r, air, cp0, cn);
+    plan.push(r, air, cp0, cn, q);
   }
   // 寫入：c..W 整段往外移一格；照變化點只寫有變的格子（計畫階段記的變化點到這裡仍然有效：各排不重疊）
-  for (let p = 0; p < plan.length; p += 4) {
-    if ((p & 1023) === 1020 && due()) {
+  const rc = ROW_CACHE.on ? cacheState(ov, a) : null;
+  const rm = rc ? newRowMap(true, order.length) : null;
+  const E = s > 0 ? e1 : e0;
+  for (let p = 0; p < plan.length; p += 5) {
+    if ((p % 1280) === 1275 && due()) {
       keepBuf(cb);
       yield;
       useBuf(cb);
     }
     const r = plan[p];
     writeShift(ov, a, rowU(r), rowW(r), plan[p + 2], plan[p + 3], plan[p + 1], s, true);
+    if (rc) {
+      const c = all.get(r)!;
+      remember(rm!, s, r, c, E, plan[p + 2], plan[p + 3], plan[p + 4], plan[p + 1], logWrite(rc, r, c + s, plan[p + 1]));
+    }
   }
+  if (rc) commitRowMap(rc, id, s, rm!, cb);
   return null;
 }
 
@@ -420,6 +617,9 @@ function* shrink1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows)
   if (!nStruct) return GONE;
   useBuf(cb);
   const [e0, e1] = edges(ov, a);
+  const rc = ROW_CACHE.on ? cacheState(ov, a) : null;
+  const rm = rc ? newRowMap(false, order.length) : null;
+  const E = s > 0 ? e1 : e0;
   for (let k = 0; k < order.length; k++) {
     if ((k & 255) === 255 && due()) {
       keepBuf(cb);
@@ -440,7 +640,7 @@ function* shrink1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows)
       cp0 = wc[2 * k];
       cn = wc[2 * k + 1];
     } else {
-      q = walk(ov, a, u, w, c, s, id, e0, e1, null);
+      q = walkRow(ov, a, u, w, c, s, id, e0, e1, null, r);
       air = walkAir;
       cp0 = walkCp0;
       cn = walkCpN;
@@ -453,6 +653,8 @@ function* shrink1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows)
     writeShift(ov, a, u, w, cp0, cn, to, s, false);
     if (Number.isNaN(air)) setA(ov, a, to, u, w, AIR);
     setTagA(ov, a, to, u, w, 0);
+    if (rc) remember(rm!, s, r, c, E, cp0, cn, q, air, logWrite(rc, r, c, to));
   }
+  if (rc) commitRowMap(rc, id, s, rm!, cb);
   return null;
 }

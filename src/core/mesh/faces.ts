@@ -2,7 +2,7 @@
 // main＝磚表；selection＝只畫選到的結構；preview＝磚表加暫存層，只限暫存層碰到的網格塊。
 import type { Pool } from '../store/pool';
 import { type BrickTable, brickAt, readBox } from '../store/table';
-import type { Structures } from '../struct/graph';
+import { type Structures, fragId } from '../struct/graph';
 import type { Overlay } from '../edit/overlay';
 import { type Box, type Vec3, AIR, B, bkey, bkeyVec } from '../types';
 import { type ChunkMesh, chunkKey, greedyChunk } from './greedy';
@@ -51,7 +51,6 @@ export function overlayBox(ov: Overlay, box: Box, out?: Uint8Array): Uint8Array 
 }
 
 let matBuf = new Uint8Array(0);
-let idBuf = new Int32Array(0);
 
 /** 一個網格塊的顯示碼（(n+2)³）。 */
 export function chunkCodes(
@@ -66,30 +65,83 @@ export function chunkCodes(
 ): Uint16Array {
   const box = chunkPadBox(n, cx, cy, cz);
   const N = (n + 2) ** 3;
-  if (matBuf.length < N) matBuf = new Uint8Array(N);
-  const m = matBuf.subarray(0, N);
-  if (layer === 'main') {
-    // 直接寫顯示碼（見 mainCodes）
-  } else if (layer === 'preview' && src.ov) overlayBox(src.ov, box, m);
-  else readBox(src.pool, src.table, box, m);
   const o = out ?? new Uint16Array(N);
   const hid = view.hidden;
   if (layer === 'main') return mainCodes(src.pool, src.table, hid, box, o);
-  if (layer === 'selection') {
-    if (idBuf.length < N) idBuf = new Int32Array(N);
-    const ids = src.st.idsBox(src.table, box, idBuf.subarray(0, N));
-    const sel = view.selection;
-    for (let i = 0; i < N; i++) {
-      const v = m[i];
-      o[i] = v !== AIR && !hid[v] && ids[i] >= 0 && sel.has(ids[i]) ? v : 0;
-    }
-  } else
-    for (let i = 0; i < N; i++) {
-      const v = m[i];
-      o[i] = v !== AIR && !hid[v] ? v : 0;
-    }
+  if (layer === 'selection') return selectionCodes(src.pool, src.table, src.st, view.selection, hid, box, o);
+  if (matBuf.length < N) matBuf = new Uint8Array(N);
+  const m = matBuf.subarray(0, N);
+  if (layer === 'preview' && src.ov) overlayBox(src.ov, box, m);
+  else readBox(src.pool, src.table, box, m);
+  for (let i = 0; i < N; i++) {
+    const v = m[i];
+    o[i] = v !== AIR && !hid[v] ? v : 0;
+  }
   return o;
 }
+
+/**
+ * selection 圖層（plan v25 工作包 2.2）：逐磚產生。磚裡沒有選到的片段就整塊跳過、不讀格子；
+ * 整塊同材質而且唯一的片段被選到＝整段填；其他逐格看那一格的片段有沒有被選到。輸出和「readBox＋idsBox 逐格判斷」相同。
+ */
+export function selectionCodes(pool: Pick<Pool, 'data'>, table: BrickTable, st: Structures, selIds: Set<number>, hidden: Uint8Array, box: Box, out: Uint16Array): Uint16Array {
+  out.fill(0);
+  if (!selIds.size) return out;
+  const W = box.x1 - box.x0 + 1;
+  const H = box.y1 - box.y0 + 1;
+  for (let bz = box.z0 >> 4; bz <= box.z1 >> 4; bz++)
+    for (let by = box.y0 >> 4; by <= box.y1 >> 4; by++)
+      for (let bx = box.x0 >> 4; bx <= box.x1 >> 4; bx++) {
+        const c = brickAt(table, bx, by, bz);
+        if (c === -1) continue;
+        const l = st.labelsOf(c);
+        const bk = bkey(bx, by, bz);
+        const nf = l.frags.length;
+        if (wantBuf.length < nf + 1) wantBuf = new Uint8Array(nf * 2 + 2);
+        const want = wantBuf;
+        want[0] = 0;
+        let any = false;
+        for (let fi = 0; fi < nf; fi++) {
+          const id = st.owner.get(fragId(bk, fi));
+          const w = id !== undefined && selIds.has(id) ? 1 : 0;
+          want[fi + 1] = w;
+          if (w) any = true;
+        }
+        if (!any) continue;
+        const x0 = Math.max(box.x0, bx * B);
+        const x1 = Math.min(box.x1, bx * B + 15);
+        const y0 = Math.max(box.y0, by * B);
+        const y1 = Math.min(box.y1, by * B + 15);
+        const z0 = Math.max(box.z0, bz * B);
+        const z1 = Math.min(box.z1, bz * B + 15);
+        const len = x1 - x0 + 1;
+        if (c < 0) {
+          const m = -c - 1;
+          const v = m !== AIR && !hidden[m] ? m : 0;
+          if (!v) continue;
+          for (let z = z0; z <= z1; z++)
+            for (let y = y0; y <= y1; y++) {
+              const k = ((z - box.z0) * H + (y - box.y0)) * W + (x0 - box.x0);
+              out.fill(v, k, k + len);
+            }
+          continue;
+        }
+        const d = pool.data(c);
+        const loc = l.local!;
+        for (let z = z0; z <= z1; z++)
+          for (let y = y0; y <= y1; y++) {
+            let k = ((z - box.z0) * H + (y - box.y0)) * W + (x0 - box.x0);
+            let i = (((z & 15) << 4) + (y & 15)) * B + (x0 & 15);
+            for (let x = 0; x < len; x++, i++, k++) {
+              if (!want[loc[i]]) continue;
+              const v = d[i];
+              if (v !== AIR && !hidden[v]) out[k] = v;
+            }
+          }
+      }
+  return out;
+}
+let wantBuf = new Uint8Array(64);
 
 /** main 圖層：逐塊磚直接寫顯示碼（整塊的磚整段填）。共用模式的幫手也用它（pool 只要能讀槽位）。 */
 export function mainCodes(pool: Pick<Pool, 'data'>, t: BrickTable, hid: Uint8Array, box: Box, o: Uint16Array): Uint16Array {

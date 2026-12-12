@@ -1,0 +1,79 @@
+{
+ "sub": "mesh",
+ "scale": 3,
+ "tag": "p2",
+ "at": "2026-12-12T06:26:32.092Z",
+ "node": "v22.23.4",
+ "result": {
+  "chunkSize": 64,
+  "ops": [
+   {
+    "name": "Poly 外推 1",
+    "chunks": 48,
+    "mainChunks": 48,
+    "mainPrepMs": 40.3,
+    "mainMergeMs": 80.5,
+    "selChunks": 96,
+    "selRead": 96,
+    "selPrepMs": 44.1,
+    "selMergeMs": 155.6,
+    "selTotalMs": 199.7
+   },
+   {
+    "name": "fin 外推 1",
+    "chunks": 52,
+    "mainChunks": 52,
+    "mainPrepMs": 47.3,
+    "mainMergeMs": 86.8,
+    "selChunks": 84,
+    "selRead": 48,
+    "selPrepMs": 23.4,
+    "selMergeMs": 79,
+    "selTotalMs": 102.4
+   },
+   {
+    "name": "fin 平移 1",
+    "chunks": 252,
+    "mainChunks": 252,
+    "mainPrepMs": 212.6,
+    "mainMergeMs": 356.6,
+    "selChunks": 252,
+    "selRead": 48,
+    "selPrepMs": 25.9,
+    "selMergeMs": 78,
+    "selTotalMs": 103.9
+   },
+   {
+    "name": "fin 側面外推 3",
+    "chunks": 202,
+    "mainChunks": 202,
+    "mainPrepMs": 191.3,
+    "mainMergeMs": 322.6,
+    "selChunks": 202,
+    "selRead": 48,
+    "selPrepMs": 22.2,
+    "selMergeMs": 78,
+    "selTotalMs": 100.2
+   },
+   {
+    "name": "fin 平移 8",
+    "chunks": 252,
+    "mainChunks": 252,
+    "mainPrepMs": 217.6,
+    "mainMergeMs": 350,
+    "selChunks": 252,
+    "selRead": 48,
+    "selPrepMs": 23.2,
+    "selMergeMs": 71.4,
+    "selTotalMs": 94.6
+   },
+   {
+    "name": "點選 Poly",
+    "selChunks": 96,
+    "selRead": 96,
+    "selPrepMs": 38.8,
+    "selMergeMs": 175.6
+   }
+  ]
+ }
+}

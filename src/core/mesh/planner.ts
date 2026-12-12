@@ -7,8 +7,15 @@ import { type Vec3, bkeyVec } from '../types';
 import { type LayerId, chunkSkippable, chunksOf, chunksOfBricks } from './faces';
 import { chunkKey } from './greedy';
 
-/** 網格塊邊長：3,000 萬格以下 32，否則 64。 */
-export const chunkSizeFor = (voxels: number) => (voxels <= 30_000_000 ? 32 : 64);
+/**
+ * 網格塊邊長（plan v25 工作包 2.3）：3,000 萬格以下 32，否則 64。
+ * 不改數值的理由：×3 簡單範例改成 32 時，最吃力的平移幾乎沒變快（442 → 400 ms），畫面上的物件數卻變成 6.6 倍（324 → 2,144）；
+ * 外推與平移會把整排推到內容邊緣，換掉的磚散在大半個模型，切得再細也要重做大部分。之後要調，以目標筆電上的實測為準。
+ */
+export const CHUNK_SMALL = 32;
+export const CHUNK_LARGE = 64;
+export const CHUNK_SMALL_MAX_VOXELS = 30_000_000;
+export const chunkSizeFor = (voxels: number) => (voxels <= CHUNK_SMALL_MAX_VOXELS ? CHUNK_SMALL : CHUNK_LARGE);
 
 /** 派工的優先順序（大的先）。 */
 export const PRIORITY: Record<string, number> = { preview: 40, step: 30, selection: 20, full: 10 };
@@ -63,6 +70,11 @@ export class MeshPlanner {
       if (s) for (const bk of s.bricks.keys()) bricks.push(bkeyVec(bk));
     }
     return chunksOfBricks(bricks, this.n);
+  }
+
+  /** 選取圖層真的可能有面的網格塊（selection 的 key 集合）：其他網格塊外擴 1 格裡沒有選到的格子。 */
+  selectionKeys(st: Structures, ids: Iterable<number>): Set<number> {
+    return new Set(this.selection(st, ids).map(([x, y, z]) => chunkKey(x, y, z)));
   }
 
   /** 隱藏的材質改變：外擴 1 格裡含有那些材質的網格塊（從磚的片段材質判斷，不讀格子）。 */

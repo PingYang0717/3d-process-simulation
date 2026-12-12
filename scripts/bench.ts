@@ -70,8 +70,12 @@ function step(doc: Doc) {
   return out;
 }
 
-/** 照 owner 的 prepChunk：選取圖層的網格塊要不要讀格子。 */
-export const selectionNeedsRead = (_planner: MeshPlanner, _doc: Doc, _sel: Set<number>, _key: number) => true;
+/** 照 owner 的 prepChunk：選取圖層的網格塊要不要讀格子（plan v25 工作包 2.1 起：只有選取網格塊集合裡的才讀）。 */
+let selCache: { sel: Set<number>; ver: number; keys: Set<number> } | null = null;
+export const selectionNeedsRead = (planner: MeshPlanner, doc: Doc, sel: Set<number>, key: number) => {
+  if (!selCache || selCache.sel !== sel || selCache.ver !== doc.version) selCache = { sel, ver: doc.version, keys: planner.selectionKeys(doc.st, sel) };
+  return selCache.keys.has(key);
+};
 
 function mesh(doc: Doc) {
   const v = volumeOf({ demo: 1, scale });

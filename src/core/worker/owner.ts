@@ -66,6 +66,9 @@ export class Owner {
   /** 目前的顯示設定（selection＝key，每次用的時候換成 id）。 */
   private view = { book: 'cur' as 'base' | 'cur', hidden: new Uint8Array(256), selection: [] as string[] };
   private selIds = new Set<number>();
+  /** 選取圖層可能有面的網格塊（plan v25 工作包 2.1）：null＝要重算；selChunkVer＝算的時候的 doc.version。 */
+  private selChunkKeys: Set<number> | null = null;
+  private selChunkVer = -1;
   /** 每個圖層：網格塊 → 最新一次排的工作編號；已經送到前端的網格塊。 */
   private want: Record<LayerId, Map<number, number>> = { main: new Map(), selection: new Map(), preview: new Map() };
   private present: Record<LayerId, Set<number>> = { main: new Set(), selection: new Set(), preview: new Set() };
@@ -312,6 +315,7 @@ export class Owner {
     this.planner = new MeshPlanner(chunkSizeFor(X * Y * Z));
     this.view.selection = [];
     this.selIds.clear();
+    this.selChunkKeys = null;
     this.updateViewBox(true);
     this.emitState();
     // 網格：全量（離 target 近的先）
@@ -513,6 +517,16 @@ export class Owner {
 
   private resolveSelection() {
     this.selIds = new Set(this.view.selection.map((k) => this.doc.st.idOfKey(k)).filter((i) => i >= 0));
+    this.selChunkKeys = null;
+  }
+
+  /** 選到的結構佔的磚所在的網格塊，加上貼邊的鄰居（版本號變了就重算）。 */
+  private selKeys(): Set<number> {
+    if (!this.selChunkKeys || this.selChunkVer !== this.doc.version) {
+      this.selChunkKeys = this.planner.selectionKeys(this.doc.st, this.selIds);
+      this.selChunkVer = this.doc.version;
+    }
+    return this.selChunkKeys;
   }
 
   /** 整個圖層重建：有內容的網格塊全部排；前端有、這次沒有的拿掉。 */
@@ -604,6 +618,8 @@ export class Owner {
   private prepChunk(layer: LayerId, n: number, cx: number, cy: number, cz: number, key: number) {
     const t = this.table(layer);
     if (layer === 'selection' && !this.selIds.size) return null;
+    // 外擴 1 格裡沒有選到的格子：選取圖層一定是空的，不讀格子
+    if (layer === 'selection' && !this.selKeys().has(key)) return null;
     if (layer !== 'preview' && chunkSkippable(t, n, cx, cy, cz)) {
       // 自己和鄰居都是同一種整塊：沒有面（selection 層也一樣）
       return null;

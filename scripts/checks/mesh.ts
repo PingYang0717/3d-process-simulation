@@ -2,7 +2,7 @@
 // （主圖層含隱藏材質、選取圖層照 owner 的排法）；切面＝直接讀出；射線＝稠密陣列逐格前進。
 import type { Doc } from '../../src/core/doc';
 import type { Overlay } from '../../src/core/edit/overlay';
-import { type LayerId, type ViewSpec, buildChunk, chunksOf, chunkSkippable, overlayBox } from '../../src/core/mesh/faces';
+import { type LayerId, type ViewSpec, buildChunk, chunkCodes, chunkPadBox, chunksOf, chunkSkippable, overlayBox } from '../../src/core/mesh/faces';
 import { MeshPlanner } from '../../src/core/mesh/planner';
 import { type ChunkMesh, chunkKey, chunkVec } from '../../src/core/mesh/greedy';
 import { pick, walkRay } from '../../src/core/mesh/pick';
@@ -186,8 +186,10 @@ function one(name: string, model: Model) {
       const before = sel;
       sel = resolve();
       const sv: ViewSpec = { hidden: hv.hidden, selection: sel };
+      // 照 owner.prepChunk：外擴 1 格裡沒有選到的格子＝空的（plan v25 工作包 2.1）
+      const selChunks = planner.selectionKeys(doc.st, sel);
       for (const [x, y, z] of selectionAfterStep(planner, doc, r.changes, before, sel, new Set(curSel.keys()))) {
-        const m = !sel.size || chunkSkippable(doc.cur, n, x, y, z) ? null : buildChunk('selection', src, sv, n, x, y, z);
+        const m = !sel.size || chunkSkippable(doc.cur, n, x, y, z) || !selChunks.has(chunkKey(x, y, z)) ? null : buildChunk('selection', src, sv, n, x, y, z);
         rebuiltSel++;
         if (m?.quads) curSel.set(m.key, m);
         else curSel.delete(chunkKey(x, y, z));
@@ -243,7 +245,59 @@ function one(name: string, model: Model) {
   }
 }
 
+/** 舊寫法（7fd1b81 的 chunkCodes 'selection' 分支）：readBox＋idsBox 逐格判斷。對照用。 */
+function selectionCodesOld(doc: Doc, view: ViewSpec, n: number, cx: number, cy: number, cz: number): Uint16Array {
+  const box = chunkPadBox(n, cx, cy, cz);
+  const m = readBox(doc.pool, doc.cur, box);
+  const ids = doc.st.idsBox(doc.cur, box);
+  const o = new Uint16Array(m.length);
+  for (let i = 0; i < m.length; i++) {
+    const v = m[i];
+    o[i] = v !== AIR && !view.hidden[v] && ids[i] >= 0 && view.selection.has(ids[i]) ? v : 0;
+  }
+  return o;
+}
+
+/** 隨機 200 個網格塊（含邊界、隱藏材質、多選）：selectionCodes＝舊寫法；選取網格塊集合以外的一定全是 0。 */
+function selectionCodesCheck(name: string, model: Model) {
+  const doc = loadDoc(model);
+  const R = rng(17);
+  const n = 32;
+  const cb = contentBox(doc.cur)!;
+  const comps = doc.st.list();
+  const planner = new MeshPlanner(n);
+  let bad = 0;
+  let outside = 0;
+  let nonzero = 0;
+  for (let k = 0; k < 200; k++) {
+    if (k % 20 === 0 && k) {
+      // 偶爾改一下模型（換掉的磚、新的片段）
+      const c = R.pick(comps.filter((x) => x.count < 50000));
+      doc.apply({ kind: R.next() < 0.5 ? 'translate' : 'push', keys: [doc.st.list().find((x) => x.mat === c.mat)!.key], dir: R.pick(DIRS), n: 1 });
+    }
+    const list = doc.st.list();
+    const ids = new Set(Array.from({ length: R.int(1, 3) }, () => doc.st.idOfKey(R.pick(list).key)));
+    const hidden = new Uint8Array(256);
+    if (R.next() < 0.4) hidden[R.pick(list).mat] = 1;
+    const view: ViewSpec = { hidden, selection: ids };
+    // 含內容外框外面一點（邊界）
+    const cx = R.int(Math.floor(cb.x0 / n) - 1, Math.floor(cb.x1 / n) + 1);
+    const cy = R.int(Math.floor(cb.y0 / n) - 1, Math.floor(cb.y1 / n) + 1);
+    const cz = R.int(Math.floor(cb.z0 / n) - 1, Math.floor(cb.z1 / n) + 1);
+    const want = selectionCodesOld(doc, view, n, cx, cy, cz);
+    const got = chunkCodes('selection', { pool: doc.pool, table: doc.cur, st: doc.st }, view, n, cx, cy, cz);
+    if (!eqBytes(new Uint8Array(want.buffer), new Uint8Array(got.buffer))) bad++;
+    const any = want.some((v) => v !== 0);
+    if (any) nonzero++;
+    if (any && !planner.selectionKeys(doc.st, ids).has(chunkKey(cx, cy, cz))) outside++;
+  }
+  if (ok(!bad && !outside, `${name}：selectionCodes 和舊寫法不同 ${bad} 塊；選取網格塊集合以外卻有內容 ${outside} 塊`)) pass(`${name}：200 個網格塊的選取顯示碼和舊寫法逐格相同（${nonzero} 塊有內容）`);
+}
+
 export function run(_args: string[]) {
+  section('mesh：選取顯示碼逐磚產生（plan v25 工作包 2.2）');
+  selectionCodesCheck('簡單範例 ×1', { demo: 1, scale: 1 });
+  selectionCodesCheck('複雜範例 ×1', { demo: 2, scale: 1 });
   one('簡單範例 ×1', { demo: 1, scale: 1 });
   one('複雜範例 ×1', { demo: 2, scale: 1 });
 }

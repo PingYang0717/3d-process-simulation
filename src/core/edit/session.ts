@@ -88,6 +88,11 @@ export class PreviewSession {
     return { done: this.done, stop: this.shown };
   }
 
+  /** 做到一半被取消（新的 previewTo 到了）：回到最後做完的那一格。 */
+  abort() {
+    this.back(this.done);
+  }
+
   private back(m: number) {
     this.ov.rollback(m);
     this.done = m;

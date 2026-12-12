@@ -81,7 +81,7 @@ export function walkRay(r: Ray, lo: Vec3, hi: Vec3, visit: (x: number, y: number
   }
 }
 
-export function pick(pool: Pool, table: BrickTable, st: Structures, hidden: Uint8Array, r: Ray, max = 8): PickHit[] {
+export function pick(pool: Pool, table: BrickTable, st: Pick<Structures, 'structAt' | 'byId'>, hidden: Uint8Array, r: Ray, max = 8): PickHit[] {
   const lo: Vec3 = [table.origin[0] * B, table.origin[1] * B, table.origin[2] * B];
   const hi: Vec3 = [lo[0] + table.size[0] * B - 1, lo[1] + table.size[1] * B - 1, lo[2] + table.size[2] * B - 1];
   const hits: PickHit[] = [];

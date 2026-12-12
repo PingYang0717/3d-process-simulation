@@ -91,8 +91,8 @@ export function chunkCodes(
   return o;
 }
 
-/** main 圖層：逐塊磚直接寫顯示碼（整塊的磚整段填）。 */
-function mainCodes(pool: Pool, t: BrickTable, hid: Uint8Array, box: Box, o: Uint16Array): Uint16Array {
+/** main 圖層：逐塊磚直接寫顯示碼（整塊的磚整段填）。共用模式的幫手也用它（pool 只要能讀槽位）。 */
+export function mainCodes(pool: Pick<Pool, 'data'>, t: BrickTable, hid: Uint8Array, box: Box, o: Uint16Array): Uint16Array {
   const W = box.x1 - box.x0 + 1;
   const H = box.y1 - box.y0 + 1;
   const map = (v: number) => (v !== AIR && !hid[v] ? v : 0);

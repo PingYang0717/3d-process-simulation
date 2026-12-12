@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Section Editor 3D：基準量測</title>
+    <style>
+      body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; color: #1f2328; max-width: 1100px; }
+      fieldset { border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 12px; }
+      label { margin-right: 16px; }
+      button { font: inherit; padding: 4px 14px; }
+      table { border-collapse: collapse; margin-top: 12px; width: 100%; }
+      th, td { border: 1px solid #d0d7de; padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+      th:first-child, td:first-child { text-align: left; }
+      #log { white-space: pre-wrap; background: #f6f8fa; padding: 8px; border-radius: 6px; margin-top: 12px; }
+      .muted { color: #59636e; }
+    </style>
+  </head>
+  <body>
+    <h2>基準量測（新核心）</h2>
+    <p class="muted">在目標筆電上跑同一組基準操作：載入 → 全量網格 → 四個編輯各做一次再復原。共用模式需要跨來源隔離（<code>VITE_ISOLATE=1 npm run dev</code> 或 <code>npm run preview</code> 加同樣的變數）。</p>
+    <fieldset>
+      <label>模式 <select id="mode"><option value="copy">複製</option><option value="shared">共用</option></select></label>
+      <label>幫手 <select id="helpers"><option>1</option><option>2</option><option selected>auto</option><option>4</option></select></label>
+      <label>範例 <select id="demo"><option value="1">簡單</option><option value="2">複雜</option></select></label>
+      <label>放大 <select id="scale"><option>1</option><option>2</option><option>3</option></select></label>
+      <label>次數 <select id="reps"><option>1</option><option selected>3</option></select></label>
+      <button id="run">開始</button>
+    </fieldset>
+    <div id="env" class="muted"></div>
+    <table id="out"></table>
+    <div id="log"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

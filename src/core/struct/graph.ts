@@ -204,7 +204,7 @@ export class Structures {
   }
 
   /** 這一格屬於哪個結構（id；-1＝空氣）。 */
-  structAt(t: BrickTable, x: number, y: number, z: number): number {
+  structAt(t: BrickTable, x: number, y: number, z: number, owner: Map<number, number> = this.owner): number {
     const bx = x >> 4;
     const by = y >> 4;
     const bz = z >> 4;
@@ -212,7 +212,7 @@ export class Structures {
     if (c === -1) return -1;
     const fi = fragAt(this.labelsOf(c), (((z & 15) << 4) + (y & 15)) * B + (x & 15));
     if (fi < 0) return -1;
-    return this.owner.get(fragId(bkey(bx, by, bz), fi)) ?? -1;
+    return owner.get(fragId(bkey(bx, by, bz), fi)) ?? -1;
   }
 
   /** 一個範圍裡每一格的結構 id（-1＝空氣），x 最快、z 最慢。 */

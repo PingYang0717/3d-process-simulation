@@ -1,5 +1,6 @@
 // 用 esbuild 把 TypeScript 腳本（與 Node 版的 Worker 入口）打包後在 Node 裡執行。
-// 用法：node scripts/run.mjs scripts/check.ts [子命令 ...]；npm run check -- store、npm run bench -- step 3
+// 用法：node scripts/run.mjs <腳本.ts> [參數 ...]；package.json 的 npm run check（-- store|threads|edit|struct|mesh|golden）與
+// npm run bench（-- step|yield|mesh [scale] [--tag 名稱]）都走這裡。
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, existsSync } from 'node:fs';

@@ -1,18 +1,28 @@
-// 筆電量測頁（plan v24 W5；plan v25 工作包 10）：用真正的擁有者與幫手 Worker 跑載入與五個量測操作，
+// 筆電量測頁（plan v24 W5；plan v25 工作包 10；plan v26 W0）：用真正的擁有者與幫手 Worker 跑載入、量測操作與拖曳情境，
 // 每個操作記回覆時間、最後一個 main 圖層網格送達的時間、long task 與記憶體；結果以 JSON 顯示並可下載。
 import { VoxelClient } from '../src/core/client';
 import { MATERIALS } from '../src/core/demo';
-import type { PushOp, Vec3 } from '../src/core/types';
+import type { Comp, PushOp, Vec3 } from '../src/core/types';
+import { DRAG_OPS, dragText, simulateDrag } from './dragSim';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-/** 和 scripts/checks/cases.ts 的 BENCH_OPS 相同（那個檔案帶 Node 的東西，這裡不匯入）。 */
-const OPS: { name: string; mat: number; op: { kind: 'push' | 'translate'; dir: Vec3; n: number } }[] = [
+type BenchOp = { name: string; mat: number; op: { kind: 'push' | 'translate'; dir: Vec3; n: number } };
+/** 簡單範例：和 scripts/checks/cases.ts 的 BENCH_OPS 相同（那個檔案帶 Node 的東西，這裡不匯入），加上 fin 側面外推 8。 */
+const OPS: BenchOp[] = [
   { name: 'Poly 外推 1', mat: 6, op: { kind: 'push', dir: [0, -1, 0], n: 1 } },
   { name: 'fin 外推 1', mat: 3, op: { kind: 'push', dir: [0, -1, 0], n: 1 } },
   { name: 'fin 平移 1', mat: 3, op: { kind: 'translate', dir: [1, 0, 0], n: 1 } },
   { name: 'fin 側面外推 3', mat: 3, op: { kind: 'push', dir: [1, 0, 0], n: 3 } },
   { name: 'fin 平移 8', mat: 3, op: { kind: 'translate', dir: [1, 0, 0], n: 8 } },
+  { name: 'fin 側面外推 8', mat: 3, op: { kind: 'push', dir: [1, 0, 0], n: 8 } },
 ];
+/** 複雜範例（和 scripts/bench.ts 的 COMPLEX_OPS 相同）：mat 0＝所有結構裡最大的。 */
+const COMPLEX_OPS: BenchOp[] = [
+  { name: '最大結構 外推 8', mat: 0, op: { kind: 'push', dir: [0, -1, 0], n: 8 } },
+  { name: '最大結構 平移 8', mat: 0, op: { kind: 'translate', dir: [1, 0, 0], n: 8 } },
+  { name: '最大結構 內縮 4', mat: 0, op: { kind: 'push', dir: [0, -1, 0], n: -4 } },
+];
+const keyFor = (comps: Comp[], mat: number) => (mat ? comps.find((s) => s.mat === mat)?.key : [...comps].filter((s) => s.mat !== 0).sort((p, q) => q.count - p.count)[0]?.key);
 
 const iso = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
 $('env').textContent = `核心數 ${navigator.hardwareConcurrency}；跨來源隔離 ${iso ? '有（可用共用模式）' : '沒有（共用模式會退回複製模式）'}`;
@@ -126,8 +136,8 @@ $('run').onclick = async () => {
     const comps = c.structs();
     const ops: unknown[] = [];
     result.ops = ops;
-    for (const b of OPS) {
-      const key = comps.find((s) => s.mat === b.mat)?.key;
+    for (const b of demo === 2 ? COMPLEX_OPS : OPS) {
+      const key = keyFor(comps, b.mat);
       if (!key) continue;
       const runs: Record<string, unknown>[] = [];
       for (let i = 0; i < reps; i++) {
@@ -161,6 +171,19 @@ $('run').onclick = async () => {
           (lt[0] ? `；long task 最長 ${Math.max(...lt.map((x) => x!.maxMs)).toFixed(0)} ms` : '') +
           `（${reps} 次取中位數）`,
       ]);
+    }
+    // 拖曳情境（只在簡單範例；改前的每格都送、W1 的手停才送各一次）
+    if (demo === 1) {
+      const drags: unknown[] = [];
+      result.drag = drags;
+      for (const op of DRAG_OPS)
+        for (const legacy of [true, false]) {
+          t0 = performance.now();
+          const d = await simulateDrag(c, c.structs(), op, legacy);
+          drags.push({ ...d, longTasks: longTasksSince(t0) });
+          log(dragText(d));
+          row([`拖曳：${op.name}（${legacy ? '每格都送' : '手停才送'}）`, d.releaseToReplyMs.toFixed(0), d.releaseToMainMeshMs.toFixed(0), `拖曳期間 previewTo ${d.previewRunsDuringDrag} 次、擁有者忙 ${d.ownerBusyDuringDragMs.toFixed(0)} ms（時間從放開算起）`]);
+        }
     }
     const m = (await c.metrics()) as { bytes: number; used: number; pool: { jobs: number; ms: Record<string, number> } };
     const mem = await memory();

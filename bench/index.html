@@ -19,7 +19,7 @@
   </head>
   <body>
     <h2>筆電量測</h2>
-    <p class="muted">在目標筆電上跑：載入 → 全量網格 → 五個量測操作（含 fin 平移 8）各做一次再復原。每個操作記回覆時間、最後一個主圖層網格送達的時間、long task 與記憶體；結果以 JSON 顯示在下面，可以下載。用 <code>npm run build &amp;&amp; npm run preview</code> 開 <code>/bench/</code>（preview 一律送跨來源隔離的標頭，可用共用模式）。long task 與記憶體只有 Chrome 系瀏覽器有。</p>
+    <p class="muted">在目標筆電上跑：載入 → 全量網格 → 量測操作各做一次再復原（簡單範例六個；複雜範例是最大結構的外推 8、平移 8、內縮 4）→ 拖曳情境（簡單範例：fin 平移、側面外推各拖到 8 格，「每格都送」和「手停才送」各一次）。每個操作記回覆時間、最後一個主圖層網格送達的時間、long task 與記憶體；結果以 JSON 顯示在下面，可以下載。用 <code>npm run build &amp;&amp; npm run preview</code> 開 <code>/bench/</code>（preview 一律送跨來源隔離的標頭，可用共用模式）。long task 與記憶體只有 Chrome 系瀏覽器有。</p>
     <fieldset>
       <label>模式 <select id="mode"><option value="auto" selected>自動</option><option value="copy">複製</option><option value="shared">共用</option></select></label>
       <label>幫手 <select id="helpers"><option>1</option><option>2</option><option selected>auto</option><option>4</option></select></label>

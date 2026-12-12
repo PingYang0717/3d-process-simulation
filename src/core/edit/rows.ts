@@ -8,8 +8,8 @@ import { rowUniform } from './rowmask';
 const OFF = 32768;
 const DIM = 65536;
 export const rowKey = (pu: number, pw: number) => (pw + OFF) * DIM + (pu + OFF);
-const rowU = (r: number) => (r % DIM) - OFF;
-const rowW = (r: number) => Math.floor(r / DIM) - OFF;
+export const rowU = (r: number) => (r % DIM) - OFF;
+export const rowW = (r: number) => Math.floor(r / DIM) - OFF;
 
 const getA = (ov: Overlay, a: number, t: number, u: number, w: number) => (a === 0 ? ov.get(t, u, w) : a === 1 ? ov.get(u, t, w) : ov.get(u, w, t));
 const setA = (ov: Overlay, a: number, t: number, u: number, w: number, m: number) => (a === 0 ? ov.set(t, u, w, m) : a === 1 ? ov.set(u, t, w, m) : ov.set(u, w, t, m));

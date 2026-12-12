@@ -45,6 +45,8 @@ class Cancelled extends Error {
 
 /** 碰到的網格塊超過這麼多塊時，預覽不送網格、只回外框。 */
 const PREVIEW_MAX_CHUNKS = 64;
+/** 量測用（plan v26 W0）：擁有者實際開始算的 previewTo 次數、花在預覽規則上的時間（不含讓出）。'metrics' 查詢回傳。 */
+export const ownerStats = { previewRuns: 0, previewMs: 0 };
 /** 一次 meshes 事件最多幾個網格塊。 */
 const EVENT_CHUNKS = 32;
 /** 一個 labelBricks 工作幾塊磚。 */
@@ -439,12 +441,17 @@ export class Owner {
   private async previewTo(id: number, q: { n: number; seq: number }): Promise<PreviewReply> {
     const s = this.session;
     if (!s || !s.valid) throw new Error('stale');
+    ownerStats.previewRuns++;
     const g = s.to(q.n);
+    let t = performance.now();
     let r = g.next();
+    ownerStats.previewMs += performance.now() - t;
     try {
       while (!r.done) {
         await this.yieldPoint(id);
+        t = performance.now();
         r = g.next();
+        ownerStats.previewMs += performance.now() - t;
       }
     } catch (e) {
       s.abort();
@@ -785,7 +792,7 @@ export class Owner {
         return exportTable(doc.pool, q.book === 'base' ? doc.base : doc.cur, box, q);
       }
       case 'metrics':
-        return { step: doc.metrics, pool: this.pool.stats, used: doc.pool.used(), bytes: doc.pool.bytes(), pending: this.pool.pending() };
+        return { step: doc.metrics, owner: { ...ownerStats }, pool: this.pool.stats, used: doc.pool.used(), bytes: doc.pool.bytes(), pending: this.pool.pending() };
       case 'dump': {
         // 對照用：目前內容的外框與格子、結構清單
         const box = doc.content();

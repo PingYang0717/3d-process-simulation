@@ -1,16 +1,23 @@
-// 量測（plan v25 工作包 1.4）：npm run bench -- step|mesh|yield [scale] [--tag 名稱]
-// 結果寫入 bench/results/v25-<tag>-<子命令>.json（tag 預設 cur；第一次跑用 --tag base 當改前基準）。
+// 量測（plan v25 工作包 1.4、plan v26 W0）：npm run bench -- step|mesh|yield|segments|drag [scale] [--demo 1|2] [--tag 名稱]
+// 結果寫入 bench/results/v26-<tag>-<子命令>[-d2]-x<scale>.json（tag 預設 cur；改前基準用 --tag before）。
+// segments：每個結構往六個方向逐格外推（或 --shrink 內縮）8 格，記下「要動的排」在第幾格換了（W4 的標準答案）。
+// drag：真的擁有者與幫手（worker_threads），模擬一次拖曳；--legacy＝每格都送（改前的前端），否則手停才送（W1）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { type Doc, isPending } from '../src/core/doc';
 import { type MoveOp, runOp, runSync, blockKey } from '../src/core/edit/engine';
 import { labelBrick } from '../src/core/struct/local';
-import { rowStats } from '../src/core/edit/rows';
+import { type Rows, posA, pushCuts, releaseRows, rowStats, rowU, rowW } from '../src/core/edit/rows';
+import type { Overlay } from '../src/core/edit/overlay';
+import { unitStep } from '../src/core/edit/engine';
+import { axisOf } from '../src/core/types';
 import { candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../src/core/mesh/faces';
 import { chunkKey, chunkVec, greedyChunk } from '../src/core/mesh/greedy';
 import { MeshPlanner, chunkSizeFor } from '../src/core/mesh/planner';
 import { updateStats } from '../src/core/struct/update';
 import type { Vec3 } from '../src/core/types';
-import { BENCH_OPS, firstOfMat, loadDoc, volumeOf } from './checks/cases';
+import { BENCH_OPS, DIRS, firstOfMat, loadDoc, volumeOf } from './checks/cases';
+import { drag } from './bench-drag';
+import { probe } from '../src/core/edit/probe';
 
 const args = process.argv.slice(2);
 const flag = (name: string, def: string) => {
@@ -20,13 +27,35 @@ const flag = (name: string, def: string) => {
 const pos = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
 const sub = pos[0] ?? 'step';
 const scale = Number(pos[1] ?? 3);
+const demo = Number(flag('demo', '1')) as 1 | 2;
 const tag = flag('tag', 'cur');
 const reps = Number(flag('reps', '3'));
 const median = (a: number[]) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
-function opOf(doc: Doc, b: (typeof BENCH_OPS)[number]) {
-  return { ...b.op, keys: [firstOfMat(doc, b.mat)] };
+type BenchOp = { name: string; mat: number; rank?: number; op: Omit<MoveOp, 'keys'> };
+/** 複雜範例的操作（plan v26 W0）：rank＝同材質裡依格數排第幾大（0＝最大）；mat 0＝所有結構裡最大的。 */
+export const COMPLEX_OPS: BenchOp[] = [
+  { name: '最大結構 外推 8', mat: 0, op: { kind: 'push', dir: [0, -1, 0], n: 8 } },
+  { name: '最大結構 平移 8', mat: 0, op: { kind: 'translate', dir: [1, 0, 0], n: 8 } },
+  { name: '最大結構 內縮 4', mat: 0, op: { kind: 'push', dir: [0, -1, 0], n: -4 } },
+];
+const SIMPLE_EXTRA: BenchOp[] = [{ name: 'fin 側面外推 8', mat: 3, op: { kind: 'push', dir: [1, 0, 0], n: 8 } }];
+const OPS: BenchOp[] = demo === 2 ? [...COMPLEX_OPS, ...extraComplex()] : [...BENCH_OPS, ...SIMPLE_EXTRA];
+function extraComplex(): BenchOp[] {
+  // 「每一格都換排」的操作：由 segments 挑出（材質、第幾大、方向），用 --churn mat,rank,dx,dy,dz 指定
+  const c = flag('churn', '');
+  if (!c) return [];
+  const [mat, rank, dx, dy, dz] = c.split(',').map(Number);
+  return [{ name: `每格換排 外推 8（材質 ${mat} 第 ${rank} 大）`, mat, rank, op: { kind: 'push', dir: [dx, dy, dz], n: 8 } }];
+}
+function keyOf(doc: Doc, mat: number, rank = 0) {
+  const cs = doc.st.list().filter((c) => (mat ? c.mat === mat : c.mat !== 0));
+  if (mat && rank === 0 && !flag('churn', '')) return firstOfMat(doc, mat);
+  return [...cs].sort((p, q) => q.count - p.count)[rank].key;
+}
+function opOf(doc: Doc, b: BenchOp) {
+  return { ...b.op, keys: [b.mat === 0 || b.rank !== undefined ? keyOf(doc, b.mat, b.rank ?? 0) : firstOfMat(doc, b.mat)] };
 }
 
 /**
@@ -51,7 +80,7 @@ function applyLikeOwner(doc: Doc, op: MoveOp) {
 
 function step(doc: Doc) {
   const out: Record<string, unknown>[] = [];
-  for (const b of BENCH_OPS) {
+  for (const b of OPS) {
     const runs: Record<string, number>[] = [];
     let phases: Record<string, number> = {};
     const phaseRuns: Record<string, number>[] = [];
@@ -68,12 +97,20 @@ function step(doc: Doc) {
       phaseRuns.push({ ...updateStats.phases });
       doc.undo();
     }
+    // 選取時擁有者算的試算（probe）：拿掉右側欄後只剩「內縮會不會讓結構消失」與步驟說明在用（plan v26 U.3）
+    const pq = opOf(doc, b);
+    const probeRuns = Array.from({ length: reps }, () => {
+      const t = performance.now();
+      probe(doc, { keys: pq.keys, kind: pq.kind, dir: pq.dir });
+      return performance.now() - t;
+    });
     const med = (k: string) => median(runs.map((x) => x[k]));
     // 這台機器的雜訊很大（同一段純計算迴圈會差到 1.6 倍）：另記最佳一次，比較改動前後時用
     const best = (k: string) => Math.min(...runs.map((x) => x[k]));
     const row = {
       name: b.name,
       totalMs: r1(med('total')),
+      probeMs: r1(median(probeRuns)),
       rulesMs: r1(med('rules')),
       commitMs: r1(med('commit')),
       structMs: r1(med('struct')),
@@ -91,7 +128,7 @@ function step(doc: Doc) {
       done: runs[0].done,
       phases: Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, r1(v / 1)])),
     };
-    console.log(`${b.name}：合計 ${row.totalMs}（規則 ${row.rulesMs}、提交 ${row.commitMs}、名牌 ${row.structMs}、歷史 ${row.historyMs}；幫手分群 ${row.helperLabelsMs}）ms；讀 ${row.reads.toLocaleString()}／改 ${row.changed.toLocaleString()}（${row.ratio} 倍）；換 ${row.bricks} 塊磚、動 ${row.rows.toLocaleString()} 排；名牌各階段 ${Object.entries(row.phases).map(([k, v]) => `${k}:${v}`).join(' ')}；投票逐格 ${row.voteCells.toLocaleString()}、成對 ${row.votePairs}；最佳一次：規則 ${row.best.rulesMs}、名牌 ${row.best.structMs}、階段 1:${row.best.phases['1']} 4:${row.best.phases['4']} 6:${row.best.phases['6']}`);
+    console.log(`${b.name}：試算 ${row.probeMs} ms；合計 ${row.totalMs}（規則 ${row.rulesMs}、提交 ${row.commitMs}、名牌 ${row.structMs}、歷史 ${row.historyMs}；幫手分群 ${row.helperLabelsMs}）ms；讀 ${row.reads.toLocaleString()}／改 ${row.changed.toLocaleString()}（${row.ratio} 倍）；換 ${row.bricks} 塊磚、動 ${row.rows.toLocaleString()} 排；名牌各階段 ${Object.entries(row.phases).map(([k, v]) => `${k}:${v}`).join(' ')}；投票逐格 ${row.voteCells.toLocaleString()}、成對 ${row.votePairs}；最佳一次：規則 ${row.best.rulesMs}、名牌 ${row.best.structMs}、階段 1:${row.best.phases['1']} 4:${row.best.phases['4']} 6:${row.best.phases['6']}`);
     out.push(row);
   }
   return out;
@@ -131,7 +168,7 @@ function mesh(doc: Doc) {
     return { prepMs, mergeMs, read };
   };
   const out: Record<string, unknown>[] = [];
-  for (const b of BENCH_OPS) {
+  for (const b of OPS) {
     const runs: Record<string, number>[] = [];
     for (let i = 0; i < reps; i++) {
       const op = opOf(doc, b);
@@ -201,7 +238,7 @@ function mesh(doc: Doc) {
  */
 function yields(doc: Doc) {
   const out: Record<string, unknown>[] = [];
-  for (const b of BENCH_OPS) {
+  for (const b of OPS) {
     const gaps: number[] = [];
     for (let i = 0; i < reps; i++) {
       const op = opOf(doc, b);
@@ -245,11 +282,81 @@ function yields(doc: Doc) {
   return out;
 }
 
+/**
+ * 段數（plan v26 第 1.3 節）：每個結構、六個方向逐格做 8 格；每一格之前 pushCuts，
+ * 和上一格比：排相同、每個切口都移一格（外推往外、內縮往內）＝同一段，否則記下換排的格數。
+ */
+function segments(doc: Doc) {
+  const N = Number(flag('n', '8'));
+  const shrink = args.includes('--shrink');
+  const ops: { key: string; mat: number; rank: number; count: number; dir: Vec3; done: number; breaks: number[]; selfRows: number }[] = [];
+  const comps = doc.st.list().filter((c) => c.mat !== 0);
+  const rankOf = new Map<string, number>();
+  for (const m of new Set(comps.map((c) => c.mat)))
+    comps
+      .filter((c) => c.mat === m)
+      .sort((p, q) => q.count - p.count)
+      .forEach((c, i) => rankOf.set(c.key, i));
+  for (const c of comps)
+    for (const dir of DIRS) {
+      const { ov, tags } = doc.overlay([c.key]);
+      const a = axisOf(dir);
+      const s0 = Math.sign(dir[0] + dir[1] + dir[2]) || 1;
+      const op: MoveOp = { kind: 'push', keys: [c.key], dir, n: shrink ? -N : N };
+      const alive = tags.map(() => true);
+      let prev: Map<number, number> | null = null;
+      const breaks: number[] = [];
+      let done = 0;
+      let selfRows = 0;
+      for (let t = 0; t < N && tags.length; t++) {
+        const rows: Rows = runSync(pushCuts(ov, tags[0], a, s0));
+        const all = rows.all;
+        // 碰到自己才停的結構排（walk 停在自己的標記上）
+        if (t === 0) for (let k = 0; k < rows.nStruct; k++) if (isSelf(ov, rows, k, a, tags[0])) selfRows++;
+        releaseRows(rows);
+        if (prev) {
+          const step = shrink ? -s0 : s0;
+          let same = prev.size === all.size;
+          if (same) for (const [r, cut] of all) if (prev.get(r) !== cut - step) { same = false; break; }
+          if (!same) breaks.push(t);
+        }
+        prev = all;
+        const cp = ov.checkpoint();
+        const blk = runSync(unitStep(ov, op, tags, alive));
+        if (blk) {
+          ov.rollback(cp);
+          break;
+        }
+        done++;
+      }
+      ov.release(0);
+      ops.push({ key: c.key, mat: c.mat, rank: rankOf.get(c.key)!, count: c.count, dir, done, breaks, selfRows });
+    }
+  const full = ops.filter((o) => o.done === N);
+  const oneSeg = full.filter((o) => !o.breaks.length).length;
+  const avg = full.reduce((t, o) => t + 1 + o.breaks.length, 0) / Math.max(1, full.length);
+  const avgAll = ops.reduce((t, o) => t + (o.done ? 1 + o.breaks.length : 0), 0) / Math.max(1, ops.filter((o) => o.done).length);
+  const churn = [...full].filter((o) => o.breaks.length === N - 1).sort((p, q) => q.count - p.count)[0];
+  const summary = { ops: ops.length, fullOps: full.length, oneSegPct: r1((oneSeg / Math.max(1, full.length)) * 100), avgSegs: Math.round(avg * 100) / 100, avgSegsAll: Math.round(avgAll * 100) / 100, selfRowOps: ops.filter((o) => o.selfRows > 0).length, churn: churn ? { mat: churn.mat, rank: churn.rank, dir: churn.dir, count: churn.count } : null };
+  console.log(`段數（${shrink ? '內縮' : '外推'} ${N} 格）：${ops.length} 個操作，做滿 ${full.length} 個；${N} 格都同一批排 ${summary.oneSegPct}%；平均 ${summary.avgSegs} 段（含沒做滿的：${summary.avgSegsAll}）；第一格有「碰到自己才停」的排的操作 ${summary.selfRowOps} 個；每格都換排的最大結構：${JSON.stringify(summary.churn)}`);
+  return { summary, ops };
+}
+/** 結構的第 k 排 walk 停在自己的標記上（不是走出內容外框）。 */
+function isSelf(ov: Overlay, rows: Rows, k: number, a: number, id: number) {
+  const r = rows.order[k];
+  const [x, y, z] = posA(a, rows.wq[k], rowU(r), rowW(r));
+  return ov.tag(x, y, z) === id;
+}
+
 const t0 = performance.now();
-const doc = loadDoc({ demo: 1, scale });
+if (sub === 'drag') {
+  await drag({ scale, demo, legacy: args.includes('--legacy'), tag });
+  process.exit(0);
+}
+const doc = loadDoc({ demo, scale });
 console.log(`載入 ×${scale}：${((performance.now() - t0) / 1000).toFixed(1)} s；${sub}，每個操作 ${reps} 次取中位數`);
-const result = sub === 'mesh' ? mesh(doc) : sub === 'yield' ? yields(doc) : step(doc);
+const result = sub === 'mesh' ? mesh(doc) : sub === 'yield' ? yields(doc) : sub === 'segments' ? segments(doc) : step(doc);
 mkdirSync('bench/results', { recursive: true });
-const file = `bench/results/v25-${tag}-${sub}.json`;
-writeFileSync(file, JSON.stringify({ sub, scale, tag, at: new Date().toISOString(), node: process.version, result }, null, 1) + '\n');
+const file = `bench/results/v26-${tag}-${sub}${sub === 'segments' && args.includes('--shrink') ? '-shrink' : ''}${demo === 2 ? '-d2' : ''}-x${scale}.json`;
+writeFileSync(file, JSON.stringify({ sub, scale, demo, tag, at: new Date().toISOString(), node: process.version, result }, null, 1) + '\n');
 console.log(`→ ${file}`);

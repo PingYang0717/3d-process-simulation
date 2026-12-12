@@ -3,7 +3,11 @@
 import type { Doc } from '../../src/core/doc';
 import { Structures } from '../../src/core/struct/graph';
 import { checkInvariants } from '../../src/core/history/history';
-import { type Model, act, loadDoc, matName, randomAction } from './cases';
+import { type Model, DIRS, act, loadDoc, matName, randomAction } from './cases';
+import { isPending } from '../../src/core/doc';
+import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';
+import { updateStats, updateStructures, voteConfig } from '../../src/core/struct/update';
+import type { Vec3 } from '../../src/core/types';
 import { ok, pass, rng, section } from './util';
 
 /** 增量的分組和從頭建的分組是否相同；回傳第一個不同的地方（空字串＝相同）。 */
@@ -73,4 +77,59 @@ export function run(_args: string[]) {
   }
   randomRun('簡單範例 ×1', { demo: 1, scale: 1 }, 303, 60);
   randomRun('複雜範例 ×1', { demo: 2, scale: 1 }, 404, 60);
+  voteCheck('簡單範例 ×1', { demo: 1, scale: 1 }, 505, 30);
+  voteCheck('複雜範例 ×1', { demo: 2, scale: 1 }, 606, 30);
+  voteCheck('簡單範例 ×3', { demo: 1, scale: 3 }, 707, 6);
 }
+
+/** plan v25 工作包 6.4：同一步分別用成對計數與逐格兩種投票路徑，傳給 nameByVotes 的 votes 陣列完全相同。 */
+function voteCheck(name: string, model: Model, seed: number, steps: number) {
+  section(`struct：平移投票 成對＝逐格（${name}，${steps} 步平移）`);
+  const doc = loadDoc(model);
+  const R = rng(seed);
+  let bad = '';
+  let n = 0;
+  let pairs = 0;
+  let cells = 0;
+  const t = performance.now();
+  try {
+    for (let s = 1; s <= steps && !bad; s++) {
+      const comps = doc.st.list().filter((c) => c.count > 20);
+      if (!comps.length) break;
+      const keys = R.next() < 0.2 ? [...new Set([R.pick(comps).key, R.pick(comps).key])] : [R.pick(comps).key];
+      const dir = R.pick(DIRS);
+      const op: MoveOp = { kind: 'translate', keys, dir, n: R.int(1, 3) };
+      const { ov, tags, ids } = doc.overlay(keys);
+      const rep = runSync(runOp(ov, op, tags, tags.map(() => true)));
+      const pc = doc.beginCommit(ov, op, rep.done, blockKey(doc.st, ov, rep.stop), ids);
+      if (!isPending(pc)) continue;
+      const move = { ids: new Set(ids), shift: dir.map((v) => v * rep.done) as Vec3 };
+      const seq = doc.st.keySeq;
+      const nid = doc.st.nextId;
+      const got: string[] = [];
+      for (const p of [true, false]) {
+        voteConfig.pairs = p;
+        voteConfig.onVotes = (v) => got.push(JSON.stringify(v));
+        doc.st.keySeq = seq;
+        doc.st.nextId = nid;
+        runSync(updateStructures(doc.st, doc.cur, pc.table, pc.changes, move));
+        if (p) pairs += updateStats.votePairs;
+        else cells += updateStats.voteCells;
+      }
+      voteConfig.pairs = true;
+      voteConfig.onVotes = null;
+      doc.st.keySeq = seq;
+      doc.st.nextId = nid;
+      if (got.length !== 2 || got[0] !== got[1]) bad = `第 ${s} 步 ${JSON.stringify(op)}：votes 不同（${got.length} 次）`;
+      pc.finish(runSync(pc.structs()));
+      n++;
+      const d = samePartition(doc);
+      if (!bad && d) bad = `第 ${s} 步之後分組：${d}`;
+    }
+  } finally {
+    voteConfig.pairs = true;
+    voteConfig.onVotes = null;
+  }
+  if (ok(!bad, `${name}：${bad}`)) pass(`${n} 步平移（含多選），votes 陣列完全相同（成對 ${pairs.toLocaleString()} 票、逐格 ${cells.toLocaleString()} 格；${((performance.now() - t) / 1000).toFixed(1)} s）`);
+}
+

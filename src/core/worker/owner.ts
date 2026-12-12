@@ -16,6 +16,7 @@ import { slice } from '../mesh/slice';
 import { type ExportRequest, exportTable } from '../io/export';
 import { assemble, type BuildBatch } from '../store/build';
 import { type BrickTable, brickAt } from '../store/table';
+import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
 import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
 import type { HelperPool } from './pool';
@@ -48,6 +49,8 @@ const PREVIEW_MAX_CHUNKS = 64;
 const EVENT_CHUNKS = 32;
 /** 一個 labelBricks 工作幾塊磚。 */
 const LABEL_BATCH = 128;
+/** 一步換掉的磚有這麼多塊還沒有磚內分群時，交給幫手（plan v25 工作包 6.2）。 */
+const LABEL_HELPERS_MIN = 512;
 
 export interface OwnerOptions {
   shared: boolean;
@@ -324,30 +327,7 @@ export class Owner {
     // 磚內名牌：分批交給幫手
     t0 = performance.now();
     const slots = [...new Set(Array.from(t.cells).filter((c) => c >= 0))];
-    const lj: Promise<void>[] = [];
-    let labeled = 0;
-    for (let k = 0; k < slots.length; k += LABEL_BATCH) {
-      const part = slots.slice(k, k + LABEL_BATCH);
-      lj.push(
-        this.pool
-          .run(
-            'labelBricks',
-            () => {
-              if (this.pool.shared) return { input: { slots: Int32Array.from(part) } };
-              const bytes = new Uint8Array(part.length * BS);
-              part.forEach((s, i) => bytes.set(this.doc.pool.data(s), i * BS));
-              return { input: { bytes }, transfer: [bytes.buffer] };
-            },
-            PRIORITY.full - 1,
-          )
-          .then((out) => {
-            out!.forEach((pl, i) => this.doc.st.putLabels(part[i], unpackLabels(pl)));
-            labeled += part.length;
-            this.progress(id, 'labels', labeled, slots.length, false);
-          }),
-      );
-    }
-    await Promise.all(lj);
+    await this.labelSlots(slots, PRIORITY.full - 1, (done) => this.progress(id, 'labels', done, slots.length, false));
     ms.labels = performance.now() - t0;
     t0 = performance.now();
     this.doc.st.build(t);
@@ -394,6 +374,45 @@ export class Owner {
   }
 
   /**
+   * 磚內分群分批交給幫手（每批 LABEL_BATCH 塊；複製模式傳 bytes，共用模式傳槽位），結果放回名牌快取。
+   * 載入與每一步共用（plan v25 工作包 6.2）。
+   */
+  private async labelSlots(slots: number[], priority: number, onBatch?: (done: number) => void) {
+    const jobs: Promise<void>[] = [];
+    let labeled = 0;
+    for (let k = 0; k < slots.length; k += LABEL_BATCH) {
+      const part = slots.slice(k, k + LABEL_BATCH);
+      jobs.push(
+        this.pool
+          .run(
+            'labelBricks',
+            () => {
+              if (this.pool.shared) return { input: { slots: Int32Array.from(part) } };
+              const bytes = new Uint8Array(part.length * BS);
+              part.forEach((s, i) => bytes.set(this.doc.pool.data(s), i * BS));
+              return { input: { bytes }, transfer: [bytes.buffer] };
+            },
+            priority,
+          )
+          .then((out) => {
+            out!.forEach((pl, i) => this.doc.st.putLabels(part[i], unpackLabels(pl)));
+            labeled += part.length;
+            onBatch?.(labeled);
+          }),
+      );
+    }
+    await Promise.all(jobs);
+  }
+
+  /** 一步換掉的磚還沒有磚內分群的：512 塊以上交給幫手（等待期間是讓出），少於 512 塊留給名牌更新階段 1 同步做。 */
+  private async labelChanged(changes: BrickChange[]) {
+    const st = this.doc.st;
+    const slots = [...new Set(changes.map((c) => c.after).filter((a) => a >= 0 && !st.hasLabels(a)))];
+    if (slots.length < LABEL_HELPERS_MIN) return;
+    await this.labelSlots(slots, PRIORITY.preview + 10);
+  }
+
+  /**
    * 交易已提交：名牌更新分段做（中途讓出，不檢查取消），最後 finish 一次套用（plan v25 工作包 5.3）。
    * 讓出期間進來的唯讀查詢讀上一個版本；寫入照舊排隊；出錯時 abort 放掉新磚表的槽位。
    */
@@ -402,6 +421,7 @@ export class Owner {
     try {
       // 交易提交之後先讓出一次（交易本身要幾十 ms）
       await tick();
+      await this.labelChanged(pc.changes);
       const g = pc.structs();
       let r = g.next();
       while (!r.done) {

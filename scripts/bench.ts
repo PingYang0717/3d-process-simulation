@@ -2,7 +2,8 @@
 // 結果寫入 bench/results/v25-<tag>-<子命令>.json（tag 預設 cur；第一次跑用 --tag base 當改前基準）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { type Doc, isPending } from '../src/core/doc';
-import { runOp, blockKey } from '../src/core/edit/engine';
+import { type MoveOp, runOp, runSync, blockKey } from '../src/core/edit/engine';
+import { labelBrick } from '../src/core/struct/local';
 import { rowStats } from '../src/core/edit/rows';
 import { candidateTiles, chunkCodes, chunkSkippable } from '../src/core/mesh/faces';
 import { chunkKey, chunkVec, greedyChunk } from '../src/core/mesh/greedy';
@@ -28,24 +29,48 @@ function opOf(doc: Doc, b: (typeof BENCH_OPS)[number]) {
   return { ...b.op, keys: [firstOfMat(doc, b.mat)] };
 }
 
+/**
+ * 照 owner 的順序做一步（plan v25 工作包 6.2）：規則 → beginCommit → 換掉的磚有 512 塊以上還沒分群時先分群（owner 交給幫手，
+ * 不在主工人上；這裡在同一條執行緒做、時間另外記，不算進合計與名牌）→ 名牌 → finish。
+ */
+function applyLikeOwner(doc: Doc, op: MoveOp) {
+  const { ov, tags, ids } = doc.overlay(op.keys);
+  const alive = tags.map(() => true);
+  let t = performance.now();
+  const rep = runSync(runOp(ov, op, tags, alive));
+  doc.metrics.rulesMs = performance.now() - t;
+  const pc = doc.beginCommit(ov, op, rep.done, blockKey(doc.st, ov, rep.stop), ids);
+  let labels = 0;
+  if (!isPending(pc)) return { r: pc, labels };
+  t = performance.now();
+  const slots = [...new Set(pc.changes.map((c) => c.after).filter((a) => a >= 0 && !doc.st.hasLabels(a)))];
+  if (slots.length >= 512) for (const sl of slots) doc.st.putLabels(sl, labelBrick(doc.pool.data(sl)));
+  labels = performance.now() - t;
+  return { r: pc.finish(runSync(pc.structs())), labels };
+}
+
 function step(doc: Doc) {
   const out: Record<string, unknown>[] = [];
   for (const b of BENCH_OPS) {
     const runs: Record<string, number>[] = [];
     let phases: Record<string, number> = {};
+    const phaseRuns: Record<string, number>[] = [];
     for (let i = 0; i < reps; i++) {
       rowStats.rows = 0;
       rowStats.cells = 0;
       updateStats.phases = {};
       const t = performance.now();
-      const r = doc.apply(opOf(doc, b));
-      const total = performance.now() - t;
+      const { r, labels } = applyLikeOwner(doc, opOf(doc, b));
+      const total = performance.now() - t - labels;
       const m = doc.metrics;
-      runs.push({ total, rules: m.rulesMs, commit: m.commitMs, struct: m.structMs, history: m.historyMs, reads: m.reads, changed: m.changedCells, bricks: m.bricks, rows: rowStats.rows, frags: m.frags, voteCells: updateStats.voteCells, votePairs: (updateStats as { votePairs?: number }).votePairs ?? 0, done: r.done });
+      runs.push({ total, labels, rules: m.rulesMs, commit: m.commitMs, struct: m.structMs, history: m.historyMs, reads: m.reads, changed: m.changedCells, bricks: m.bricks, rows: rowStats.rows, frags: m.frags, voteCells: updateStats.voteCells, votePairs: (updateStats as { votePairs?: number }).votePairs ?? 0, done: r.done });
       if (i === Math.floor(reps / 2)) phases = { ...updateStats.phases };
+      phaseRuns.push({ ...updateStats.phases });
       doc.undo();
     }
     const med = (k: string) => median(runs.map((x) => x[k]));
+    // 這台機器的雜訊很大（同一段純計算迴圈會差到 1.6 倍）：另記最佳一次，比較改動前後時用
+    const best = (k: string) => Math.min(...runs.map((x) => x[k]));
     const row = {
       name: b.name,
       totalMs: r1(med('total')),
@@ -53,6 +78,8 @@ function step(doc: Doc) {
       commitMs: r1(med('commit')),
       structMs: r1(med('struct')),
       historyMs: r1(med('history')),
+      helperLabelsMs: r1(med('labels')),
+      best: { rulesMs: r1(best('rules')), structMs: r1(best('struct')), phases: Object.fromEntries(Object.keys(phases).map((k) => [k, r1(Math.min(...phaseRuns.map((p) => p[k] ?? Infinity)))])) },
       reads: runs[0].reads,
       changed: runs[0].changed,
       ratio: r1(runs[0].reads / Math.max(1, runs[0].changed)),
@@ -64,7 +91,7 @@ function step(doc: Doc) {
       done: runs[0].done,
       phases: Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, r1(v / 1)])),
     };
-    console.log(`${b.name}：合計 ${row.totalMs}（規則 ${row.rulesMs}、提交 ${row.commitMs}、名牌 ${row.structMs}、歷史 ${row.historyMs}）ms；讀 ${row.reads.toLocaleString()}／改 ${row.changed.toLocaleString()}（${row.ratio} 倍）；換 ${row.bricks} 塊磚、動 ${row.rows.toLocaleString()} 排；名牌各階段 ${Object.entries(row.phases).map(([k, v]) => `${k}:${v}`).join(' ')}；投票逐格 ${row.voteCells.toLocaleString()}、成對 ${row.votePairs}`);
+    console.log(`${b.name}：合計 ${row.totalMs}（規則 ${row.rulesMs}、提交 ${row.commitMs}、名牌 ${row.structMs}、歷史 ${row.historyMs}；幫手分群 ${row.helperLabelsMs}）ms；讀 ${row.reads.toLocaleString()}／改 ${row.changed.toLocaleString()}（${row.ratio} 倍）；換 ${row.bricks} 塊磚、動 ${row.rows.toLocaleString()} 排；名牌各階段 ${Object.entries(row.phases).map(([k, v]) => `${k}:${v}`).join(' ')}；投票逐格 ${row.voteCells.toLocaleString()}、成對 ${row.votePairs}；最佳一次：規則 ${row.best.rulesMs}、名牌 ${row.best.structMs}、階段 1:${row.best.phases['1']} 4:${row.best.phases['4']} 6:${row.best.phases['6']}`);
     out.push(row);
   }
   return out;

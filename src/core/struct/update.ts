@@ -26,7 +26,16 @@ interface FragRec {
 let pairCnt = new Int32Array(4096);
 let pairFirst = new Int32Array(4096);
 
-export const updateStats = { changedCells: 0, frags: 0, voteCells: 0, ms: 0, phases: {} as Record<string, number> };
+export const updateStats = { changedCells: 0, frags: 0, voteCells: 0, votePairs: 0, ms: 0, phases: {} as Record<string, number> };
+
+/**
+ * 平移的投票（plan v25 工作包 6.1）：pairs＝每塊來源磚和它位移後落到的（最多 2 塊）目標磚成對計數；
+ * false＝原本的逐格路徑（測試對照用）。onVotes：測試用，拿到傳給 nameByVotes 的 votes 陣列。
+ */
+export const voteConfig: { pairs: boolean; onVotes: ((votes: [number, number, number][]) => void) | null } = { pairs: true, onVotes: null };
+
+let tgtCnt = [new Int32Array(1024), new Int32Array(1024)];
+let tgtFirst = [new Int32Array(1024), new Int32Array(1024)];
 
 /** 讓出的間隔（plan v25 工作包 5.2）：各階段之間，以及階段 1、4、6 的磚迴圈每 64 塊磚檢查一次。 */
 const YIELD_MS = 8;
@@ -435,6 +444,12 @@ export function* updateStructures(st: Structures, before: BrickTable, after: Bri
     }
     return e;
   };
+  // 位移只沿一個軸：每塊來源磚位移後最多落在 2 塊目標磚，對每塊目標磚的每個片段統計（格數, 來源磚內最小的格子索引），
+  // 一對投一次（和逐格投的總數、最小的 first 相同：磚內索引的大小順序和 scanKey 一致）。
+  const nz = (shift[0] ? 1 : 0) + (shift[1] ? 1 : 0) + (shift[2] ? 1 : 0);
+  const ax = shift[0] ? 0 : shift[1] ? 1 : 2;
+  const pairs = voteConfig.pairs && nz === 1;
+  let votePairs = 0;
   for (const o of lost) {
     if (!move?.ids.has(o)) continue;
     const s = st.byId.get(o)!;
@@ -448,6 +463,49 @@ export function* updateStructures(st: Structures, before: BrickTable, after: Bri
       const ol = st.labelsOf(brickAt(before, bx, by, bz));
       const want = new Uint8Array(ol.frags.length + 1);
       for (const fi of fis) want[fi + 1] = 1;
+      if (pairs) {
+        const d = shift[ax];
+        const b0 = [bx, by, bz][ax] * B;
+        const lsh = ax === 0 ? 0 : ax === 1 ? 4 : 8;
+        const stride = 1 << lsh;
+        // 兩塊目標磚（沿 ax）：第一格位移後所在的磚、最後一格位移後所在的磚
+        const t0 = (b0 + d) >> 4;
+        const sides: { loc: Uint8Array | Uint16Array | null; cls: Int32Array; n: number }[] = [];
+        for (let k = 0; k < 2; k++) {
+          const tbv = [bx, by, bz];
+          tbv[ax] = t0 + k;
+          const e = clsOfBrick(tbv[0], tbv[1], tbv[2]);
+          const n = e.loc ? e.cls.length + 1 : 2;
+          if (tgtCnt[k].length < n) {
+            tgtCnt[k] = new Int32Array(n * 2);
+            tgtFirst[k] = new Int32Array(n * 2);
+          }
+          tgtCnt[k].fill(0, 0, n);
+          sides.push({ loc: e.loc, cls: e.cls, n });
+        }
+        const uni = !ol.local;
+        for (let i = 0; i < BS; i++) {
+          if (uni ? !want[1] : !want[ol.local![i]]) continue;
+          voteCells++;
+          const l = (i >> lsh) & 15;
+          const g = l + d + b0;
+          const k = (g >> 4) - t0;
+          const ti = i + ((g & 15) - l) * stride;
+          const sd = sides[k];
+          const tf = sd.loc ? sd.loc[ti] : 1;
+          if (tgtCnt[k][tf]++ === 0) tgtFirst[k][tf] = i;
+        }
+        for (let k = 0; k < 2; k++) {
+          const sd = sides[k];
+          const cnt = tgtCnt[k];
+          for (let tf = 1; tf < sd.n; tf++) {
+            if (!cnt[tf]) continue;
+            votePairs++;
+            vote(sd.cls[tf - 1], oi, cnt[tf], firstKey(bx, by, bz, tgtFirst[k][tf]));
+          }
+        }
+        continue;
+      }
       let lastTb = NaN;
       let tl: Uint8Array | Uint16Array | null = null;
       let tc = new Int32Array(1);
@@ -483,9 +541,11 @@ export function* updateStructures(st: Structures, before: BrickTable, after: Bri
       flush();
     }
   }
+  updateStats.votePairs = votePairs;
   updateStats.voteCells = voteCells;
   const lostVotes = [...lv.values()].sort((p, q) => p.first - q.first);
   for (const e of lostVotes) votes.push([e.c, e.o, e.n]);
+  voteConfig.onVotes?.(votes);
   const prevComps = prevOrder.map((id) => st.byId.get(id)!.comp);
   const keySeqBefore = st.keySeq;
   const named = nameByVotes(

@@ -1,0 +1,219 @@
+{
+ "sub": "step",
+ "scale": 3,
+ "tag": "p6",
+ "at": "2026-12-12T07:00:16.223Z",
+ "node": "v22.23.4",
+ "result": [
+  {
+   "name": "Poly 外推 1",
+   "totalMs": 278.8,
+   "rulesMs": 119,
+   "commitMs": 1.5,
+   "structMs": 115.3,
+   "historyMs": 0.2,
+   "helperLabelsMs": 0.1,
+   "best": {
+    "rulesMs": 111.7,
+    "structMs": 35.2,
+    "phases": {
+     "1": 26.7,
+     "2": 0.3,
+     "3": 0.3,
+     "4": 3.6,
+     "5": 0.8,
+     "6": 0.7,
+     "7": 0,
+     "8": 1
+    }
+   },
+   "reads": 747840,
+   "changed": 62208,
+   "ratio": 12,
+   "bricks": 336,
+   "rows": 31104,
+   "frags": 505,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 1,
+   "phases": {
+    "1": 26.7,
+    "2": 0.3,
+    "3": 0.4,
+    "4": 4.6,
+    "5": 1.1,
+    "6": 0.8,
+    "7": 0,
+    "8": 1
+   }
+  },
+  {
+   "name": "fin 外推 1",
+   "totalMs": 290.9,
+   "rulesMs": 122.9,
+   "commitMs": 3,
+   "structMs": 159.5,
+   "historyMs": 0.2,
+   "helperLabelsMs": 34.5,
+   "best": {
+    "rulesMs": 118.8,
+    "structMs": 129.7,
+    "phases": {
+     "1": 27.5,
+     "2": 0.8,
+     "3": 2.3,
+     "4": 59.1,
+     "5": 5.1,
+     "6": 2,
+     "7": 0,
+     "8": 6.6
+    }
+   },
+   "reads": 2028363,
+   "changed": 126324,
+   "ratio": 16.1,
+   "bricks": 702,
+   "rows": 48582,
+   "frags": 6060,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 1,
+   "phases": {
+    "1": 65.5,
+    "2": 0.8,
+    "3": 4,
+    "4": 59.1,
+    "5": 5.8,
+    "6": 2,
+    "7": 0,
+    "8": 6.7
+   }
+  },
+  {
+   "name": "fin 平移 1",
+   "totalMs": 1037.9,
+   "rulesMs": 472.8,
+   "commitMs": 22.2,
+   "structMs": 501.2,
+   "historyMs": 0.7,
+   "helperLabelsMs": 143.6,
+   "best": {
+    "rulesMs": 455.3,
+    "structMs": 244.2,
+    "phases": {
+     "1": 88.5,
+     "2": 3.4,
+     "3": 5,
+     "4": 91,
+     "5": 7,
+     "6": 19.6,
+     "7": 0,
+     "8": 5.6
+    }
+   },
+   "reads": 7356958,
+   "changed": 611064,
+   "ratio": 12,
+   "bricks": 2488,
+   "rows": 107676,
+   "frags": 10606,
+   "voteCells": 1642752,
+   "votePairs": 1080,
+   "done": 1,
+   "phases": {
+    "1": 313.9,
+    "2": 3.4,
+    "3": 5.3,
+    "4": 91,
+    "5": 7,
+    "6": 231,
+    "7": 0,
+    "8": 5.6
+   }
+  },
+  {
+   "name": "fin 側面外推 3",
+   "totalMs": 1170.6,
+   "rulesMs": 924.3,
+   "commitMs": 6.3,
+   "structMs": 216.3,
+   "historyMs": 0.4,
+   "helperLabelsMs": 126.1,
+   "best": {
+    "rulesMs": 875.1,
+    "structMs": 208.1,
+    "phases": {
+     "1": 78.6,
+     "2": 2.7,
+     "3": 4.9,
+     "4": 90.8,
+     "5": 12,
+     "6": 4.1,
+     "7": 0,
+     "8": 9.1
+    }
+   },
+   "reads": 17517800,
+   "changed": 1449684,
+   "ratio": 12.1,
+   "bricks": 2180,
+   "rows": 161514,
+   "frags": 9549,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 3,
+   "phases": {
+    "1": 80.7,
+    "2": 3,
+    "3": 8.4,
+    "4": 95.6,
+    "5": 12.7,
+    "6": 5.1,
+    "7": 0,
+    "8": 10.6
+   }
+  },
+  {
+   "name": "fin 平移 8",
+   "totalMs": 4433.2,
+   "rulesMs": 4055.9,
+   "commitMs": 14.8,
+   "structMs": 286.7,
+   "historyMs": 0.7,
+   "helperLabelsMs": 130.9,
+   "best": {
+    "rulesMs": 3996.2,
+    "structMs": 258.1,
+    "phases": {
+     "1": 108.6,
+     "2": 3.7,
+     "3": 5,
+     "4": 90.2,
+     "5": 10.6,
+     "6": 19.7,
+     "7": 0,
+     "8": 9.7
+    }
+   },
+   "reads": 66421582,
+   "changed": 4434912,
+   "ratio": 15,
+   "bricks": 3052,
+   "rows": 861408,
+   "frags": 10373,
+   "voteCells": 1642752,
+   "votePairs": 1296,
+   "done": 8,
+   "phases": {
+    "1": 131.4,
+    "2": 6.2,
+    "3": 11.5,
+    "4": 134.3,
+    "5": 17.9,
+    "6": 33.4,
+    "7": 0,
+    "8": 14
+   }
+  }
+ ]
+}

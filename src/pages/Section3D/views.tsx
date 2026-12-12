@@ -908,19 +908,15 @@ export function View3D({
     c.selBox.visible = true;
   }, [selBBox, mode]);
 
-  // ---- 把手 ----
+  // ---- 把手：六支箭頭（每個方向一支）建一次重用，之後只改位置與方向（不再每次換新材質，three 不必重算 program 參數） ----
+  const arrowPool = useRef(new Map<string, ArrowHelper>());
   useEffect(() => {
     const g = handleGroupRef.current;
     if (!g) return;
-    for (const { obj } of handlesRef.current) {
-      g.remove(obj);
-      const label = obj.userData.label as Sprite | undefined;
-      if (label) {
-        g.remove(label);
-        label.material.map?.dispose();
-        label.material.dispose();
-      }
-      obj.dispose();
+    const pool = arrowPool.current;
+    for (const a of pool.values()) {
+      a.visible = false;
+      (a.userData.label as Sprite).visible = false;
     }
     handlesRef.current = [];
     hoverHandle.current = null;
@@ -928,22 +924,42 @@ export function View3D({
     const hb = handleBox ?? selBBox;
     if (tool !== 'handles' || !hb || mode === 'orig') return;
     const Y = vol.Y;
-    const world = (p: Vec3) => new Vector3(p[0], Y - p[1], p[2]);
     for (const f of handles ?? faceHandles(hb)) {
-      const a = new ArrowHelper(new Vector3(f.dir[0], -f.dir[1], f.dir[2]), world(f.pos), 1, HANDLE_ORANGE);
-      for (const m of [a.line.material, a.cone.material] as (LineBasicMaterial | MeshBasicMaterial)[]) {
-        m.depthTest = false;
-        m.transparent = true;
+      const name = faceName(f.dir);
+      let a = pool.get(name);
+      if (!a) {
+        a = new ArrowHelper(new Vector3(f.dir[0], -f.dir[1], f.dir[2]), new Vector3(), 1, HANDLE_ORANGE);
+        for (const m of [a.line.material, a.cone.material] as (LineBasicMaterial | MeshBasicMaterial)[]) {
+          m.depthTest = false;
+          m.transparent = true;
+        }
+        a.renderOrder = a.line.renderOrder = a.cone.renderOrder = 8;
+        const label = labelSprite(name);
+        a.userData.label = label;
+        g.add(label);
+        g.add(a);
+        pool.set(name, a);
       }
-      a.renderOrder = a.line.renderOrder = a.cone.renderOrder = 8;
-      const label = labelSprite(faceName(f.dir));
-      a.userData.label = label;
-      g.add(label);
-      g.add(a);
+      a.setDirection(new Vector3(f.dir[0], -f.dir[1], f.dir[2]));
+      a.position.set(f.pos[0], Y - f.pos[1], f.pos[2]);
+      a.visible = true;
+      (a.userData.label as Sprite).visible = true;
       handlesRef.current.push({ h: f, obj: a });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool, selBBox, handleBox, handles, mode, vol.Y]);
+  useEffect(
+    () => () => {
+      for (const a of arrowPool.current.values()) {
+        const label = a.userData.label as Sprite;
+        label.material.map?.dispose();
+        label.material.dispose();
+        a.dispose();
+      }
+      arrowPool.current.clear();
+    },
+    [],
+  );
   handleTick.current = () => {
     const c = ctxRef.current;
     const host = hostRef.current;

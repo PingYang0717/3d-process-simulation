@@ -542,6 +542,26 @@ export function useEditor() {
     setMaterials((ms) => ms.map((m) => (m.id === id ? { ...m, name } : m)));
     void client.rename(id, name);
   });
+  /** 匯出（plan v24 W9）：擁有者逐層讀磚，這裡只把片段接成 Blob 下載。.vti 沿用原檔的 Spacing／Origin／陣列名。 */
+  const exportFile = useEvent(async (format: 'vti' | 'npy') => {
+    const base = (meta.name ?? 'section').replace(/\.(vti|npy)$/i, '');
+    const key = 'export';
+    message.loading({ key, content: '匯出中…', duration: 0 });
+    try {
+      const r = await client.export({ format, spacing: meta.spacing, origin: meta.origin, arrayName: meta.arrayName });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(r.blob);
+      a.download = `${base}_edited.${format}`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+      message.success({ key, content: `已匯出 ${a.download}：${r.dims.join('×')}（${(r.bytes / 1048576).toFixed(1)} MB）` });
+    } catch (e) {
+      message.error({ key, content: `匯出失敗：${(e as Error)?.message ?? e}` });
+    }
+  });
   const setMaterialColor = useEvent((id: number, color: string) => setMaterials((ms) => ms.map((m) => (m.id === id ? { ...m, color } : m))));
 
   // ---- 十字 ----
@@ -673,6 +693,7 @@ export function useEditor() {
     demo,
     renameMaterial,
     setMaterialColor,
+    exportFile,
     version,
   };
   if (import.meta.env.DEV) {

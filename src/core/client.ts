@@ -6,6 +6,7 @@ import type { SliceData } from './mesh/slice';
 import type { FaceHandle } from './mesh/handles';
 import type { ProbeResult } from './edit/probe';
 import type { StructureChange } from './history/diff';
+import type { ExportRequest, ExportResult } from './io/export';
 import type { Block, Box, Comp, PushOp, Vec3 } from './types';
 import {
   type LoadInfo,
@@ -274,6 +275,12 @@ export class VoxelClient {
   async changes(): Promise<StructureChange[]> {
     const cs = await this.call<StructureChange[]>('changes');
     return cs.map((c) => ({ ...c, cur: c.cur && this.compOut(c.cur), orig: c.orig && this.compOut(c.orig) }));
+  }
+
+  /** 匯出（擁有者逐層讀磚，回一串片段；這裡接成 Blob，不在主執行緒組大陣列）。 */
+  async export(req: ExportRequest & { book?: 'base' | 'cur' }): Promise<{ blob: Blob; dims: Vec3; bytes: number }> {
+    const r = await this.call<ExportResult>('export', req);
+    return { blob: new Blob(r.parts as BlobPart[], { type: 'application/octet-stream' }), dims: r.dims, bytes: r.bytes };
   }
 
   metrics() {

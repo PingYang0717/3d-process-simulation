@@ -13,10 +13,11 @@ import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
 import { MeshPlanner, PRIORITY, chunkSizeFor } from '../mesh/planner';
 import { slice } from '../mesh/slice';
+import { type ExportRequest, exportTable } from '../io/export';
 import { assemble, type BuildBatch } from '../store/build';
 import { type BrickTable, brickAt } from '../store/table';
 import { unpackLabels } from '../struct/local';
-import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox } from '../types';
+import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
   type Cancel,
@@ -697,6 +698,15 @@ export class Owner {
       case 'inspect': {
         const file = p.file as ArrayBuffer;
         return this.pool.run('inspect', () => ({ input: { file }, transfer: [file] }), 100);
+      }
+      case 'export': {
+        // 唯讀：讀目前的磚表（或原始）；片段 transfer 回去
+        const q = p as unknown as ExportRequest & { book?: 'base' | 'cur' };
+        const [X, Y, Z] = this.dims;
+        const box: Box = { x0: 0, y0: 0, z0: 0, x1: X - 1, y1: Y - 1, z1: Z - 1 };
+        const c = q.book === 'base' ? null : doc.content();
+        if (c) unionInto(box, c);
+        return exportTable(doc.pool, q.book === 'base' ? doc.base : doc.cur, box, q);
       }
       case 'metrics':
         return { step: doc.metrics, pool: this.pool.stats, used: doc.pool.used(), bytes: doc.pool.bytes(), pending: this.pool.pending() };

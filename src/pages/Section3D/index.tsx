@@ -1,7 +1,7 @@
 // 簡化版的頁面（plan v17 §5.1）：頂端列、左欄結構、中間 3D＋三張唯讀切面（和原版同位置）、右欄動作面板＋「改了哪些」。
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button, Divider, InputNumber, Modal, Segmented, Space, Spin, Tag, Tooltip, Typography } from 'antd';
-import { AimOutlined, DoubleLeftOutlined, DoubleRightOutlined, ExpandOutlined, LeftOutlined, RedoOutlined, RightOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons';
+import { Button, Divider, Dropdown, InputNumber, Modal, Segmented, Space, Spin, Tag, Tooltip, Typography } from 'antd';
+import { AimOutlined, DoubleLeftOutlined, DoubleRightOutlined, DownloadOutlined, ExpandOutlined, LeftOutlined, RedoOutlined, RightOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons';
 import { type Axis, type Vec3, sameBBox } from './model';
 import { type Editor, type Op, type SelectMode, useEditor } from './editor';
 import { BusyBar } from './BusyBar';
@@ -565,6 +565,20 @@ export default function Section3DPage() {
         )}
         <div className="grow" />
         {/* 範例還在載入時先不給按：同時只能載入一個（loadVolume 會直接略過第二個） */}
+        <Dropdown
+          disabled={!ed.ready}
+          menu={{
+            items: [
+              { key: 'vti', label: '.vti（UInt8 CellData）' },
+              { key: 'npy', label: '.npy（uint8，shape Z×Y×X）' },
+            ],
+            onClick: ({ key }) => void ed.exportFile(key as 'vti' | 'npy'),
+          }}
+        >
+          <Button icon={<DownloadOutlined />} aria-label="匯出" style={{ marginRight: 8 }}>
+            <span className="btn-text">匯出</span>
+          </Button>
+        </Dropdown>
         <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)} disabled={!ed.ready && !bootErr} aria-label="上傳 .vti">
           <span className="btn-text">上傳 .vti</span>
         </Button>

@@ -1,6 +1,6 @@
 # Section Editor 3D（簡化版）
 
-在瀏覽器裡直接改 TCAD 輸出的 3D 材質體素（`.vti`，VTK ImageData；也接受 `.npy`）。v19 起畫面上沒有匯出（Worker 裡寫 `.vti` 的程式還在）。這是 plan v17（`docs/plan-v17-simple-version.md`）的簡化版：只留**推拉一面、整塊平移、換材質**三個動作，沒有 split、沒有 2D 編輯；目前是給使用者看的 demo，測試先全部拿掉；完整版留在 `claude/upbeat-einstein-wod16i` 分支。
+在瀏覽器裡直接改 TCAD 輸出的 3D 材質體素（`.vti`，VTK ImageData；也接受 `.npy`）。頂端列「匯出」可以把改完的結果存成 `.vti`（UInt8 CellData）或 `.npy`（uint8，shape Z×Y×X）。這是 plan v17（`docs/plan-v17-simple-version.md`）的簡化版：只留**推拉一面、整塊平移、換材質**三個動作，沒有 split、沒有 2D 編輯；目前是給使用者看的 demo，測試先全部拿掉；完整版留在 `claude/upbeat-einstein-wod16i` 分支。
 
 最大原則：沒碰到的體素一個都不變；一步只會改變緊貼那一層的厚度，畫面事先寫出誰跟著、誰變薄、最多能推幾格。
 
@@ -31,7 +31,7 @@ npm run build      # 型別檢查 + 打包
 - **這一步會帶動誰**（推拉）：事先列出會跟著移動的結構與會被推到的固定結構（同材質合成一行，旁邊的鎖可以直接固定／解除；「把會跟著動的全部固定」方便先全鎖再解開想帶動的），以及「最多可外推 N 格（到 X 壓到最少厚度為止）」「最多可內縮 N 格（再多就會整個消失）」；推不動時按鈕反灰、寫出被誰擋，旁邊可以直接解除固定。
 - **做完之後**：最底下一行寫出這一步每個鄰居怎麼了（「Si fin 2 上面外推 2 格（1.0 nm）· HfO₂、TiN 跟著移動 2 格」）；沒做滿再加一句為什麼。
 - **改了哪些**：列的是**目前和原始不一樣的結構**（狀態，不是歷程）：每個結構一行，寫它和原始差在哪裡（「上面外推 4 格」「往左移 4 格」「由 SiN 換成 SiGe」「已經消失」），同材質同改動的合成一行；復原之後那一行就消失。點一行＝選那一組結構；「全部還原」回到原始，它本身也可以復原。
-- **模型外圍**：載入時四周各加 24 格空氣（`volume.ts` 的 `PAD`），推拉、平移可以超出原本的模型範圍，不會被邊界擋住或切掉；用完這 24 格才會停。
+- **模型外圍**：資料沒有邊界（磚可以長到原本範圍外），推拉、平移可以超出原本的模型；畫面顯示的範圍是「原本模型四周 24 格 ∪ 目前內容四周 8 格」，內容長出去時視窗跟著擴大、鏡頭自動補償，不會跳。匯出的範圍是原本模型 ∪ 目前內容。
 - **看改動**：3D 標題列「改後｜改前」（切面放大時這一組和復原／重做移到主切面的標題列）。
 - **放大切面**（plan v18，唯讀）：每張切面右上角的放大鈕，不必先選結構；它變成主畫面，3D 與另外兩張縮到旁邊的小窗（3D 仍可轉、可點、可拖箭頭）。主切面上滾輪＝朝游標縮放（0.25～32 px／體素）、Ctrl＋滾輪＝換片、拖拉（左鍵、右鍵、中鍵都可以）＝平移、點一下＝選結構、雙擊空白＝整張放進視窗；右下角縮放列有倍率、`1:1`、`8×`、適合、對準選取。每個方向記住上次的縮放。回 3D：「← 回 3D」、小 3D 右上角的按鈕、或 Esc。
 ### 鍵盤
@@ -65,7 +65,31 @@ npm run build      # 型別檢查 + 打包
 
 代價：跟著動的結構如果只有一部分對到被推的面（其餘被固定的結構擋著、或在那一面的範圍之外），只有那一部分會動，結構會出現段差——把它固定就不會。
 
-## 檔案
+## 網址參數
+
+| 參數 | 意思 |
+| --- | --- |
+| `?shared=1`／`?shared=0` | 幫手 Worker 用共用記憶體（SharedArrayBuffer）或複製；預設：頁面有 cross-origin isolation 就共用（本機用 `VITE_ISOLATE=1 npm run dev` 送出那兩個標頭） |
+| `?helpers=n` | 幫手 Worker 個數（預設依 CPU 核數） |
+| `?core=old` | 載入凍結的舊版（`src/legacy`，整個陣列放在主執行緒），並排比較用；確認新版沒問題後會移除 |
+
+## 檔案（新核心，plan v24）
+
+| 檔案 | 內容 |
+| --- | --- |
+| `src/core/store/` | 16³ 磚：`pool`（slab＋refcount）、`table`（BrickTable）、`txn`（copy-on-write 交易）、`build`（由密集陣列建磚） |
+| `src/core/edit/` | 推拉／平移／換材質的引擎（`engine`、`rows`）、試算 `probe`、預覽 `session`／`overlay` |
+| `src/core/struct/` | 兩層結構標記：連通圖 `graph`、局部更新 `update`／`local`、名稱延續 `names` |
+| `src/core/history/` | 情境歷史（最多 50 步或 256 MB）、`diff`（和原始比） |
+| `src/core/mesh/` | chunk greedy mesh（`greedy`、`faces`）、排程 `planner`、點選 `pick`、切面 `slice`、箭頭 `handles` |
+| `src/core/io/export.ts` | 逐 16 層讀磚寫 `.vti`／`.npy`（不需要整個密集陣列） |
+| `src/core/worker/` | 唯一寫入者 owner Worker（寫入依序、讀取在讓出點插隊）、幫手池（mesh 工作，複製或共用模式）、protocol |
+| `src/core/client.ts` | 主執行緒的 `VoxelClient`：顯示視窗（模型 ±24 ∪ 內容 ±8）座標換算只在這裡、事件 `state`／`structs`／`meshes`／`summary` |
+| `src/pages/Section3D/voxel.ts` | `voxelClient()` 單例，讀 `?shared`、`?helpers` |
+| `scripts/checks/` | `npm run check -- store|struct|mesh|threads N|edit N`：新核心和舊版逐格對照 |
+| `bench/` | `bench/index.html` 量測頁；結果在 `bench/results/` |
+
+## 檔案（舊版，`?core=old`，在 `src/legacy` 與 `src/volume`）
 
 | 檔案 | 內容 |
 | --- | --- |
@@ -80,7 +104,7 @@ npm run build      # 型別檢查 + 打包
 | `src/pages/Section3D/editor.ts` | `useEditor`：一本帳簿、選取（同材質多選）、三個動作、試算、復原／重做／全部還原、鍵盤、載入 |
 | `src/pages/Section3D/index.tsx` | 版面（頂端列、左欄、中間 3D＋切面、右欄）、即時預覽 |
 | `src/pages/Section3D/ActionPanel.tsx`、`ChangeList.tsx`、`changes.ts`、`stepWords.ts` | 右欄的動作面板、「改了哪些」（和原始比的狀態清單）、一步的白話說明（純函式） |
-| `src/pages/Section3D/views.tsx`、`handles3d.ts` | `View3D`（Worker greedy mesh、選取層與輪廓線、箭頭、即時預覽網格）、`SliceView`、箭頭的純函式（`surfaceHandles`：貼在表面上的位置） |
+| `src/pages/Section3D/views.tsx`、`handles3d.ts` | `View3D`（收 client 的 chunk 網格：main／selection／preview 三層、輪廓線、箭頭、點選走 `client.pick`）、`SliceView` |
 | `src/pages/Section3D/SliceZoom.tsx`、`sliceXf.ts`、`SliceOverlay.tsx` | 放大的切面（唯讀、可縮放平移、縮放列）、視圖變換的純函式（適合／對準／朝游標縮放）、切面上的十字與範圍框（和 `SliceView` 共用） |
 | `src/pages/Section3D/StructureList.tsx`、`UploadPanel.tsx`、`BusyBar.tsx` | 左欄、上傳（.vti 偵測確認／.npy）、計算中的膠囊（進度與取消） |
 | `scripts/bench.ts` | `npx vite-node scripts/bench.ts [load|step|probe|export] [scale ...]` |
@@ -88,6 +112,6 @@ npm run build      # 型別檢查 + 打包
 
 ## 大陣列
 
-所有 O(N) 的事都在 Web Worker：解碼、結構分析、每一步（只在外框裡算、原地貼補丁）、網格（切 chunk，一步之後只重算碰到的 chunk）、試算、匯出。主執行緒只貼補丁、差量更新 diff 與體積帳。第一次改之前要把原始抄一份當「目前」的帳簿，這一份在載入後的閒置時間分段先抄好。復原／重做存補丁（最多 50 步或 256 MB）。Worker 忙的時候最多再排 3 步；計算中可以取消。
+整份資料切成 16³ 的磚，沒改到的磚在原始與目前、各步歷史之間共用（refcount），所以改一步只抄碰到的磚。所有 O(N) 的事都在 Worker：唯一的寫入者 owner Worker 依序做解碼、結構分析、每一步、試算、切面、點選、匯出；網格交給幫手 Worker 池（每個 chunk 一個工作，一步之後只重算碰到的 chunk）。主執行緒只收網格、結構清單和摘要，不持有整個陣列。復原／重做走情境歷史（最多 50 步或 256 MB）。拖拉預覽在 owner 裡開一個 session，放開時直接提交預覽結果；預覽範圍超過 64 個 chunk 時只顯示「範圍太大」，放開才算。畫面卡的時候自動降低像素比（1.5 → 1.25 → 1 → 0.75），閒置 1 秒後恢復。
 
-量法：`npx vite-node scripts/bench.ts step 1 3`。數字與沒達到的目標見 plan v17 §12。
+量測：`bench/index.html`（`npm run dev` 後開 `/bench/`）；容器裡的數字見 `bench/results/w5-container.md`、`w8-container.md`（不是目標筆電）。

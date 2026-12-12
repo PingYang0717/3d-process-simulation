@@ -3,6 +3,7 @@
 // 排的編號 rowKey 依 (w, u) 由小到大，和舊核心的 r = pw × Du + pu 同順序（「一排取最先走到的那一層」和順序有關）。
 import { type Block, type Vec3, AIR, B, bkeyVec, hi, isEmpty, lo } from '../types';
 import type { Overlay } from './overlay';
+import { rowUniform } from './rowmask';
 
 const OFF = 32768;
 const DIM = 65536;
@@ -58,10 +59,12 @@ function walk(ov: Overlay, a: number, u: number, w: number, q0: number, s: numbe
     const end = s > 0 ? Math.min(e1, bq * 16 + 15) : Math.max(e0, bq * 16);
     const rd = ov.rd;
     const rt = ov.rt;
-    if (!rd && !rt) {
+    // 整塊同材質、沒有標記；或這一排在這塊磚裡整排同材質、沒有標記（plan v25 工作包 3.4）：整段當成同一格
+    if (!rt && (!rd || (ov.rc && rowUniform(ov.rc, a, lu, lw)))) {
       ov.reads++;
-      if (isEmpty(ov.ru)) air = end;
-      else if (F) F[ov.ru] = 1;
+      const m = rd ? rd[lidx(a, q & 15, lu, lw)] : ov.ru;
+      if (isEmpty(m)) air = end;
+      else if (F) F[m] = 1;
       q = end + s;
       continue;
     }
@@ -103,7 +106,7 @@ function shiftSeg(ov: Overlay, a: number, u: number, w: number, q0: number, s: n
     const rd = ov.rd;
     const rt = ov.rt;
     const ru = ov.ru;
-    const m = rd || rt ? n : 1;
+    const m = rt || (rd && !(ov.rc && rowUniform(ov.rc, a, lu, lw))) ? n : 1;
     let i = lidx(a, q & 15, lu, lw);
     ov.reads += m;
     for (let j = 0; j < m; j++, i += st) {

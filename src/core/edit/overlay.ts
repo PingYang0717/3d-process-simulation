@@ -4,10 +4,13 @@ import type { Pool } from '../store/pool';
 import { type BrickTable, brickAt, contentBox } from '../store/table';
 import { type Box, type Vec3, AIR, B, BMASK, BS, BSHIFT, bkey, bkeyVec } from '../types';
 import type { Txn } from '../store/txn';
+import { type RowMasks, clearCell, fullRowMask } from './rowmask';
 
 interface Level {
   data: Map<number, Uint8Array | null>;
   tags: Map<number, Uint16Array | null>;
+  /** 暫存層複本的整排同材質摘要（存法同 data）。 */
+  masks: Map<number, Uint32Array | null>;
   bounds: Box;
 }
 
@@ -18,6 +21,8 @@ export class Overlay {
   readonly data = new Map<number, Uint8Array>();
   /** 有選取標記的磚。 */
   readonly tags = new Map<number, Uint16Array>();
+  /** 暫存層自己的複本的整排同材質摘要（plan v25 工作包 3.3；寫入時只清不設）。 */
+  readonly masks = new Map<number, Uint32Array>();
   /** 內容（非空氣）一定在這個範圍裡；範圍外都是空氣。 */
   bounds: Box;
   private levels: Level[] = [];
@@ -31,6 +36,7 @@ export class Overlay {
   constructor(
     readonly pool: Pool,
     readonly base: BrickTable,
+    readonly rowMasks: RowMasks | null = null,
   ) {
     const cb = contentBox(base);
     this.bounds = cb ?? { x0: 0, y0: 0, z0: 0, x1: -1, y1: -1, z1: -1 };
@@ -65,11 +71,19 @@ export class Overlay {
       if (c >= 0) d.set(this.pool.data(c));
       else d.fill(-c - 1);
       const top = this.levels[this.levels.length - 1];
-      if (top && !top.data.has(k)) top.data.set(k, null);
+      if (top && !top.data.has(k)) {
+        top.data.set(k, null);
+        top.masks.set(k, null);
+      }
       this.data.set(k, d);
+      if (this.rowMasks) this.masks.set(k, c >= 0 ? this.rowMasks.of(c).slice() : fullRowMask());
     } else {
       const top = this.levels[this.levels.length - 1];
-      if (top && !top.data.has(k)) top.data.set(k, d.slice());
+      if (top && !top.data.has(k)) {
+        top.data.set(k, d.slice());
+        const m = this.masks.get(k);
+        top.masks.set(k, m ? m.slice() : null);
+      }
     }
     if (k === this.lk) this.ld = d;
     return d;
@@ -84,6 +98,8 @@ export class Overlay {
     } else {
       if (!d && this.get(x, y, z) === m) return;
       this.own(k)[i] = m;
+      const mk = this.masks.get(k);
+      if (mk) clearCell(mk, i);
     }
     if (m !== AIR) {
       const b = this.bounds;
@@ -96,20 +112,29 @@ export class Overlay {
     }
   }
 
-  /** 一塊磚的參照（走排時整段處理用）：rd＝內容（null＝整塊同材質 ru）、rt＝選取標記（null＝沒有）。 */
+  /**
+   * 一塊磚的參照（走排時整段處理用）：rd＝內容（null＝整塊同材質 ru）、rt＝選取標記（null＝沒有）、
+   * rc＝整排同材質摘要（null＝沒有；整塊同材質的磚本來就整段跳過）。
+   */
   rd: Uint8Array | null = null;
   ru = 0;
   rt: Uint16Array | null = null;
+  rc: Uint32Array | null = null;
   ref(bx: number, by: number, bz: number) {
     const k = bkey(bx, by, bz);
     const d = this.data.get(k);
-    if (d) this.rd = d;
-    else {
+    if (d) {
+      this.rd = d;
+      this.rc = this.masks.get(k) ?? null;
+    } else {
       const c = brickAt(this.base, bx, by, bz);
-      if (c >= 0) this.rd = this.pool.data(c);
-      else {
+      if (c >= 0) {
+        this.rd = this.pool.data(c);
+        this.rc = this.rowMasks ? this.rowMasks.of(c) : null;
+      } else {
         this.rd = null;
         this.ru = -c - 1;
+        this.rc = null;
       }
     }
     this.rt = this.tags.get(k) ?? null;
@@ -146,7 +171,7 @@ export class Overlay {
   }
 
   checkpoint(): number {
-    this.levels.push({ data: new Map(), tags: new Map(), bounds: { ...this.bounds } });
+    this.levels.push({ data: new Map(), tags: new Map(), masks: new Map(), bounds: { ...this.bounds } });
     return this.levels.length - 1;
   }
 
@@ -162,6 +187,10 @@ export class Overlay {
         if (t) this.tags.set(k, t);
         else this.tags.delete(k);
       }
+      for (const [k, m] of lv.masks) {
+        if (m) this.masks.set(k, m);
+        else this.masks.delete(k);
+      }
       this.bounds = lv.bounds;
     }
     this.lk = NaN;
@@ -175,6 +204,7 @@ export class Overlay {
       if (!below) continue;
       for (const [k, d] of lv.data) if (!below.data.has(k)) below.data.set(k, d);
       for (const [k, t] of lv.tags) if (!below.tags.has(k)) below.tags.set(k, t);
+      for (const [k, m] of lv.masks) if (!below.masks.has(k)) below.masks.set(k, m);
     }
   }
 

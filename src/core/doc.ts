@@ -9,6 +9,7 @@ import { type SInfo, type StructPatch, Structures } from './struct/graph';
 import { updateStats, updateStructures } from './struct/update';
 import { type MoveOp, blockKey, runOp, runSync, tagSelection } from './edit/engine';
 import { Overlay } from './edit/overlay';
+import { RowMasks } from './edit/rowmask';
 import { type Block, type Box, type Vec3, BS, bkeyVec } from './types';
 
 export interface StepResult {
@@ -53,6 +54,8 @@ export class Doc {
   metrics: StepMetrics = { rulesMs: 0, commitMs: 0, structMs: 0, historyMs: 0, reads: 0, changedCells: 0, bricks: 0, frags: 0, undoBytes: 0 };
   scen: Scenario<StructPatch>;
   readonly st: Structures;
+  /** 池裡槽位的整排同材質摘要（plan v25 工作包 3；跟著資料池走）。 */
+  readonly rowMasks: RowMasks;
   baseSnap: StructSnap | null = null;
 
   constructor(
@@ -61,6 +64,7 @@ export class Doc {
   ) {
     this.pool = new Pool(shared);
     this.st = new Structures(this.pool, matName);
+    this.rowMasks = new RowMasks(this.pool);
     this.scen = newScenario<StructPatch>(this.pool, { origin: [0, 0, 0], size: [0, 0, 0], cells: new Int32Array(0) });
   }
 
@@ -99,7 +103,7 @@ export class Doc {
 
   /** 準備一個暫存層（選取標記已經放好）。 */
   overlay(keys: string[]) {
-    const ov = new Overlay(this.pool, this.scen.cur);
+    const ov = new Overlay(this.pool, this.scen.cur, this.rowMasks);
     const sel = tagSelection(ov, this.st, keys);
     return { ov, ...sel };
   }

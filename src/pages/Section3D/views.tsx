@@ -334,7 +334,6 @@ export function View3D({
   tool = null,
   dimOthers = false,
   handleBox,
-  lockBoxes,
   handles,
   words,
   faceOp,
@@ -365,8 +364,6 @@ export function View3D({
   tool?: 'handles' | null;
   /** 其他結構半透明、選取實色。 */
   dimOthers?: boolean;
-  /** 固定的結構的外框：畫成深色線框（plan v21）。 */
-  lockBoxes?: BBox[];
   /** 箭頭畫在哪個外框上（plan v17：最後選的那個結構）；省略＝selBBox。 */
   handleBox?: BBox | null;
   /** 六個箭頭的位置（貼在結構表面上；plan v19 §3.2）。沒給＝外框每一面中央。 */
@@ -1059,30 +1056,6 @@ export function View3D({
       })
       .catch(() => {}); // 過期的版本：等新的 state 再畫
   }, [state, selComps, scope, selBBox, selKeys, dimOthers, mode, materials]);
-
-  // 固定的結構：每個一個深色線框
-  const lockGroup = useRef<Group | null>(null);
-  useEffect(() => {
-    const c = ctxRef.current;
-    if (!c) return;
-    if (!lockGroup.current) {
-      lockGroup.current = new Group();
-      c.scene.add(lockGroup.current);
-    }
-    const g = lockGroup.current;
-    for (const o of [...g.children] as LineSegments[]) {
-      g.remove(o);
-      o.geometry.dispose();
-      (o.material as LineBasicMaterial).dispose();
-    }
-    for (const b of lockBoxes ?? []) {
-      const box = new LineSegments(boxEdges(b), new LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.75 }));
-      box.position.set((b.x0 + b.x1 + 1) / 2, vol.Y - (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
-      g.add(box);
-    }
-    kick();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lockBoxes, vol.Y]);
 
   // 把手（plan v10 §4.5）：面把手＝選取外框六面中央的箭頭；角把手＝剖面四個角的小菱形（範圍中點那一片）。
   // 永遠畫在最上面、固定螢幕大小（每一幀在 handleTick 縮放）；背對相機的面把手不畫。

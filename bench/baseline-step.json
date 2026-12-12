@@ -1,0 +1,39 @@
+{
+  "mode": "step",
+  "scale": 3,
+  "at": "2026-12-12T01:50:20.084Z",
+  "old": [
+    {
+      "name": "Poly 外推 1",
+      "planMs": 273,
+      "commitMs": 87,
+      "changed": 62208,
+      "undoMB": 3.9,
+      "done": 1
+    },
+    {
+      "name": "fin 外推 1",
+      "planMs": 1094,
+      "commitMs": 1244,
+      "changed": 126324,
+      "undoMB": 183.9,
+      "done": 1
+    },
+    {
+      "name": "fin 平移 1",
+      "planMs": 1672,
+      "commitMs": 2272,
+      "changed": 611064,
+      "undoMB": 274.8,
+      "done": 1
+    },
+    {
+      "name": "fin 側面外推 3",
+      "planMs": 1646,
+      "commitMs": 1870,
+      "changed": 1449684,
+      "undoMB": 249.9,
+      "done": 3
+    }
+  ]
+}

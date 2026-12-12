@@ -1,0 +1,11 @@
+{
+  "mode": "memory",
+  "scale": 3,
+  "at": "2026-12-12T01:50:38.954Z",
+  "old": {
+    "voxels": 76640256,
+    "workerMB": 804,
+    "mainMB": 804,
+    "totalMB": 1608
+  }
+}

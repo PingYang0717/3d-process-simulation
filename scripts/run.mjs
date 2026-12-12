@@ -1,0 +1,19 @@
+// 用 esbuild 把 TypeScript 腳本（與 Node 版的 Worker 入口）打包後在 Node 裡執行。
+// 用法：node scripts/run.mjs scripts/check.ts [子命令 ...]；npm run check -- store、npm run bench -- step 3
+import { build } from 'esbuild';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, existsSync } from 'node:fs';
+import { resolve, basename } from 'node:path';
+
+const [entry, ...args] = process.argv.slice(2);
+if (!entry) {
+  console.error('用法：node scripts/run.mjs <腳本.ts> [參數...]');
+  process.exit(2);
+}
+const out = resolve('node_modules/.cache/run');
+mkdirSync(out, { recursive: true });
+const common = { bundle: true, platform: 'node', format: 'esm', target: 'node20', sourcemap: 'inline', logLevel: 'error', define: { 'import.meta.env.DEV': 'false' } };
+const workers = ['src/core/worker/node-owner.ts', 'src/core/worker/node-helper.ts'].filter((f) => existsSync(f));
+await build({ ...common, entryPoints: [entry, ...workers], outdir: out, entryNames: '[name]' });
+const r = spawnSync(process.execPath, ['--enable-source-maps', '--max-old-space-size=8000', resolve(out, basename(entry).replace(/\.ts$/, '.js')), ...args], { stdio: 'inherit', env: { ...process.env, RUN_DIR: out } });
+process.exit(r.status ?? 1);

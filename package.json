@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "check": "node scripts/run.mjs scripts/check.ts",
+    "bench": "node scripts/run.mjs scripts/bench.ts"
   },
   "dependencies": {
     "@ant-design/icons": "^5.6.1",

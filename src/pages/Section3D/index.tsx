@@ -21,7 +21,7 @@ import { Resizer } from '../../ui/Resizer';
 import { StructureList } from './StructureList';
 import { UploadPanel } from './UploadPanel';
 import { ActionPanel } from './ActionPanel';
-import { type CtxTarget, LockMenu, LockPanel } from './LockUi';
+import { type CtxTarget, CtxMenu } from './CtxMenu';
 import { ChangeList } from './ChangeList';
 import { faceName, nmText } from './stepWords';
 import { surfaceHandles } from './handles3d';
@@ -79,7 +79,6 @@ const LIVE_PREVIEW_CAP = 400_000;
 const COMMIT_PREVIEW_CAP = 400_000;
 type PV = Preview & { base: number; committed: boolean; mesh?: MeshData };
 const NO_HIDDEN = new Set<number>();
-const NO_BOXES: import("../../volume/volume").BBox[] = [];
 
 function Brand() {
   return (
@@ -279,7 +278,7 @@ export default function Section3DPage() {
     ed.setCursor(p);
     ed.pickVoxel((p[2] * ed.vol.Y + p[1]) * ed.vol.X + p[0], m);
   });
-  // 右鍵選單（換材質、固定／解除固定）：在多選的其中一個上按＝整批一起；不改變選取
+  // 右鍵選單（換材質）：在多選的其中一個上按＝整批一起；不改變選取
   const [ctx, setCtx] = useState<CtxTarget | null>(null);
   const openCtx = useEvent((keys: string[], x: number, y: number) => {
     if (peek || ed.busy) return;
@@ -293,7 +292,6 @@ export default function Section3DPage() {
     if (c && c.mat !== 0) openCtx([c.key], x, y);
   });
   const ctxInSlice = useEvent((p: [number, number, number], x: number, y: number) => ctxAtVoxel((p[2] * ed.vol.Y + p[1]) * ed.vol.X + p[0], x, y));
-  const lockBoxes = useMemo(() => ed.locks.flatMap(([k]) => (ed.compByKey.get(k) ? [ed.compByKey.get(k)!.bbox] : [])), [ed.locks, ed.compByKey]);
   const stepAxis = useEvent((a: Axis, d: number) => ed.stepCursor(a, d));
   const stepFns = useMemo<Record<Axis, (d: number) => void>>(() => ({ x: (d) => stepAxis('x', d), y: (d) => stepAxis('y', d), z: (d) => stepAxis('z', d) }), [stepAxis]);
   /** 箭頭的說明：推拉＝「上面外推 3 格（1.5 nm）」；平移＝「往上搬 3 格（1.5 nm）」。 */
@@ -468,7 +466,7 @@ export default function Section3DPage() {
           <br />
           <b>Shift＋點</b>＝多選同材質
           <br />
-          <b>右鍵</b>＝換材質／固定
+          <b>右鍵</b>＝換材質
         </div>
         <WithLivePv live={livePv} pv={pv}>
           {(p) => (
@@ -480,7 +478,6 @@ export default function Section3DPage() {
               selComps={peek ? null : ed.selIdx}
               selBBox={peek ? null : selBBox}
               handleBox={peek ? null : handleBox}
-              lockBoxes={peek ? NO_BOXES : lockBoxes}
               handles={peek ? null : handlePos}
               words={words}
               scope={ed.scope}
@@ -562,7 +559,6 @@ export default function Section3DPage() {
   const inspector = (
     <>
       <ActionPanel ed={ed} peek={peek} onCtx={openCtx} />
-      <LockPanel ed={ed} onCtx={openCtx} />
       <ChangeList ed={ed} />
       <div className={'insp-foot' + (ed.diffCount ? ' changed' : '')}>
         <span className={'dot' + (ed.diffCount ? ' warn' : '')} />
@@ -580,7 +576,7 @@ export default function Section3DPage() {
 
   return (
     <div className="app">
-      {ctx && <LockMenu ed={ed} target={ctx} onClose={closeCtx} />}
+      {ctx && <CtxMenu ed={ed} target={ctx} onClose={closeCtx} />}
       {askCard}
       <header className="topbar">
         <Brand />

@@ -35,6 +35,9 @@ export interface Meta {
 }
 
 export type SelectMode = 'set' | 'add' | 'toggle';
+/** 內建範例預設的放大倍數（基本大小 160×96×128；×3 約 5,300 萬格，至少 5,000 萬格）。 */
+export const DEMO_SCALE = 3;
+
 export const selectModeOf = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): SelectMode => (e.shiftKey ? 'add' : e.ctrlKey || e.metaKey ? 'toggle' : 'set');
 
 /** 面板上的兩個動作；換材質在右鍵選單。 */
@@ -529,10 +532,13 @@ export function useEditor() {
     },
     [client],
   );
-  /** 內建範例：簡單（3 根 fin × 3 根閘極）、複雜（比較像真實製程）。 */
+  /**
+   * 內建範例：簡單（3 根 fin × 3 根閘極）、複雜（比較像真實製程）。
+   * 預設放大 DEMO_SCALE 倍：開頁面就是實際規模（×3＝480×288×384，約 5,300 萬格）。
+   */
   const demo = useCallback(
-    async (kind: 'basic' | 'complex' = 'basic', scale = 1) => {
-      await load({ demo: kind === 'complex' ? 2 : 1, scale }, { format: 'demo', name: kind === 'complex' ? '複雜範例' : scale > 1 ? `範例 ×${scale}` : '簡單範例' }, MATERIALS);
+    async (kind: 'basic' | 'complex' = 'basic', scale = DEMO_SCALE) => {
+      await load({ demo: kind === 'complex' ? 2 : 1, scale }, { format: 'demo', name: kind === 'complex' ? '複雜範例' : '簡單範例' }, MATERIALS);
     },
     [load],
   );

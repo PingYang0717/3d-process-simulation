@@ -14,7 +14,7 @@ npm run check      # 全部檢查（約 5 分鐘）；只跑一組：npm run che
 npm run bench      # 量測（Node）：npm run bench -- step|yield|mesh；筆電上用量測頁（見「量測」）
 ```
 
-打開就是主畫面，已經載入**簡單範例**（plan v18：沒有歡迎頁）。要用自己的檔案按頂端列的「上傳 .vti」（`.vti`／`.npy`），同一個對話框也可以換範例：**簡單範例**（160×96×128，3 根 fin × 3 根 poly 閘極，HfO₂／TiN 包著 fin、SiN 蓋在 poly 上）、**複雜範例**（`src/core/demo.ts`：三根寬高不同的 fin、三根 CD 不同的閘極＋spacer、SiGe S/D epi、W 接觸窗、ILD 與幾種缺陷）。
+打開就是主畫面，已經載入**簡單範例**（plan v18：沒有歡迎頁）。要用自己的檔案按頂端列的「上傳 .vti」（`.vti`／`.npy`），同一個對話框也可以換範例：**簡單範例**（預設放大 3 倍：480×288×384，約 5,300 萬格；基本形狀 160×96×128，3 根 fin × 3 根 poly 閘極，HfO₂／TiN 包著 fin、SiN 蓋在 poly 上）、**複雜範例**（同樣放大 3 倍；`src/core/demo.ts`：三根寬高不同的 fin、三根 CD 不同的閘極＋spacer、SiGe S/D epi、W 接觸窗、ILD 與幾種缺陷）。
 
 ## 怎麼用
 

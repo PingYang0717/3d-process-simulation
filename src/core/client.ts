@@ -1,6 +1,7 @@
 // 前端轉接（plan v24 §3.10）：非同步查詢、事件、版本號、顯示視窗的座標轉換。主執行緒不做任何格數等級的迴圈。
 // 前端看到的座標＝核心座標減掉顯示視窗的起點（§3.1）；網格的頂點是核心座標，畫面把整組掛在「負的視窗起點」。
 // 轉換只發生在這裡。
+import type { ChunkMesh } from './mesh/greedy';
 import type { PickHit } from './mesh/pick';
 import type { SliceData } from './mesh/slice';
 import type { FaceHandle } from './mesh/handles';
@@ -63,6 +64,16 @@ export class VoxelClient {
   ready: Promise<{ shared: boolean; helpers: number }>;
   private latest = new Map<string, { busy: boolean; next: { payload: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] }>();
   private previewSeq = 0;
+  /**
+   * 每個圖層目前在畫面上的網格塊（和畫面共用同一份陣列，不多佔記憶體）。
+   * 晚訂閱 meshes 的人（3D 畫布是延後載入的，常常在網格都送完之後才掛上；或畫布重新掛上）一訂閱就先拿到一份完整的現況，
+   * 不必等下一次改動。
+   */
+  private meshNow: Record<MeshesEvent['layer'], { chunks: Map<number, ChunkMesh>; final: boolean; version: number }> = {
+    main: { chunks: new Map(), final: false, version: 0 },
+    selection: { chunks: new Map(), final: false, version: 0 },
+    preview: { chunks: new Map(), final: false, version: 0 },
+  };
 
   constructor(
     private port: Port,
@@ -120,6 +131,14 @@ export class VoxelClient {
       this.fire('summary', { ...e, diffBox: this.boxOut(e.diffBox) });
       return;
     }
+    const now = this.meshNow[e.layer];
+    for (const k of e.removed) now.chunks.delete(k);
+    for (const ch of e.chunks) {
+      if (ch.quads) now.chunks.set(ch.key, ch);
+      else now.chunks.delete(ch.key);
+    }
+    now.final = e.final;
+    now.version = e.version;
     this.fire('meshes', e);
   }
 
@@ -129,6 +148,14 @@ export class VoxelClient {
 
   on<K extends keyof Events>(k: K, fn: Listener<Events[K]>): () => void {
     this.listeners[k].add(fn);
+    if (k === 'meshes') {
+      // 補送現況：每個圖層一個事件（沒有東西、也還沒送過 final 的圖層不送）
+      for (const layer of ['main', 'selection', 'preview'] as const) {
+        const now = this.meshNow[layer];
+        if (!now.chunks.size && !now.final) continue;
+        (fn as Listener<MeshesEvent>)({ event: 'meshes', version: now.version, layer, chunks: [...now.chunks.values()], removed: [], final: now.final });
+      }
+    }
     return () => this.listeners[k].delete(fn);
   }
 

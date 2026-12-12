@@ -99,7 +99,7 @@ export function UploadPanel({ ed, onDone }: { ed: Loader; onDone: () => void }) 
     }
   };
   const demo = async (kind: 'basic' | 'complex' = 'basic') => {
-    setBusy(kind === 'complex' ? '產生複雜範例並分析結構（要幾秒）…' : '產生範例…', 2);
+    setBusy(kind === 'complex' ? '產生複雜範例並分析結構（約 5,000 萬格，要幾秒）…' : '產生範例（約 5,000 萬格）…', 2);
     try {
       await ed.demo(kind);
       onDone();

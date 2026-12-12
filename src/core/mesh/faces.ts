@@ -26,6 +26,17 @@ export const chunkPadBox = (n: number, cx: number, cy: number, cz: number): Box 
   z1: cz * n + n,
 });
 
+/** 共用模式（plan v25 工作包 7）：網格塊外擴 1 格碰到的磚的表值（幫手照表值直接讀資料池）。 */
+export function chunkTableCells(t: BrickTable, n: number, cx: number, cy: number, cz: number): { origin: Vec3; size: Vec3; cells: Int32Array } {
+  const pb = chunkPadBox(n, cx, cy, cz);
+  const o: Vec3 = [pb.x0 >> 4, pb.y0 >> 4, pb.z0 >> 4];
+  const size: Vec3 = [(pb.x1 >> 4) - o[0] + 1, (pb.y1 >> 4) - o[1] + 1, (pb.z1 >> 4) - o[2] + 1];
+  const cells = new Int32Array(size[0] * size[1] * size[2]);
+  let k = 0;
+  for (let z = 0; z < size[2]; z++) for (let y = 0; y < size[1]; y++) for (let x = 0; x < size[0]; x++) cells[k++] = brickAt(t, o[0] + x, o[1] + y, o[2] + z);
+  return { origin: o, size, cells };
+}
+
 /** 暫存層的一個範圍（寫過的磚讀暫存層，其他讀磚表）。 */
 export function overlayBox(ov: Overlay, box: Box, out?: Uint8Array): Uint8Array {
   const o = readBox(ov.pool, ov.base, box, out);

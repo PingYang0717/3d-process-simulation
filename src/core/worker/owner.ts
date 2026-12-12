@@ -7,7 +7,7 @@ import { type MoveOp, blockKey, runOp } from '../edit/engine';
 import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
 import { diffSummarySteps, structureChanges } from '../history/diff';
-import { type LayerId, candidateTiles, chunkCodes, chunkPadBox, chunkSkippable } from '../mesh/faces';
+import { type LayerId, candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../mesh/faces';
 import { type ChunkMesh, chunkKey, chunkVec } from '../mesh/greedy';
 import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
@@ -15,7 +15,7 @@ import { MeshPlanner, PRIORITY, chunkSizeFor } from '../mesh/planner';
 import { slice } from '../mesh/slice';
 import { type ExportRequest, exportTable } from '../io/export';
 import { assemble, type BuildBatch } from '../store/build';
-import { type BrickTable, brickAt } from '../store/table';
+import type { BrickTable } from '../store/table';
 import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
 import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
@@ -692,13 +692,8 @@ export class Owner {
     const origin: Vec3 = [cx * n, cy * n, cz * n];
     const tiles = candidateTiles(t, n, cx, cy, cz);
     if (layer === 'main' && this.pool.shared) {
-      const pb = chunkPadBox(n, cx, cy, cz);
-      const o: Vec3 = [pb.x0 >> 4, pb.y0 >> 4, pb.z0 >> 4];
-      const size: Vec3 = [(pb.x1 >> 4) - o[0] + 1, (pb.y1 >> 4) - o[1] + 1, (pb.z1 >> 4) - o[2] + 1];
-      const cells = new Int32Array(size[0] * size[1] * size[2]);
-      let k = 0;
-      for (let z = 0; z < size[2]; z++) for (let y = 0; y < size[1]; y++) for (let x = 0; x < size[0]; x++) cells[k++] = brickAt(t, o[0] + x, o[1] + y, o[2] + z);
-      return { input: { n, key, origin, tiles, table: { origin: o, size, cells }, hidden: this.view.hidden.slice() }, transfer: [tiles.buffer, cells.buffer] };
+      const table = chunkTableCells(t, n, cx, cy, cz);
+      return { input: { n, key, origin, tiles, table, hidden: this.view.hidden.slice() }, transfer: [tiles.buffer, table.cells.buffer] };
     }
     const codes = chunkCodes(layer, { pool: this.doc.pool, table: t, st: this.doc.st }, this.viewSpec(), n, cx, cy, cz);
     return { input: { n, key, origin, tiles, codes }, transfer: [tiles.buffer, codes.buffer] };

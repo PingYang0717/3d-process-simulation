@@ -65,6 +65,18 @@ npm run build      # 型別檢查 + 打包
 
 代價：跟著動的結構如果只有一部分對到被推的面（其餘被固定的結構擋著、或在那一面的範圍之外），只有那一部分會動，結構會出現段差——把它固定就不會。
 
+## 部署
+
+正式環境建議開啟**跨來源隔離**，才能用共用模式（幫手 Worker 直接讀資料池，主工人只傳磚表的表值）；沒開時自動退回複製模式（主工人先把格子讀好、複製給幫手），功能相同但一步之後的網格比較慢。
+
+1. **要加的兩個標頭**（HTML、所有 JS 與 Worker 檔的回應都要有）：
+   - `Cross-Origin-Opener-Policy: same-origin`
+   - `Cross-Origin-Embedder-Policy: require-corp`
+
+   `vite preview` 已經一律送這兩個標頭；開發時用 `VITE_ISOLATE=1 npm run dev`。
+2. **開啟後的限制**：頁面載入的跨來源資源（字型、圖片、CDN 的 JS）要帶 `Cross-Origin-Resource-Policy` 或 CORS 標頭，否則會被擋；頁面若被別的系統用 iframe 嵌入，外層頁面也要開跨來源隔離。
+3. **怎麼確認有開**：瀏覽器主控台輸入 `crossOriginIsolated` 是 `true`；owner Worker 啟動時主控台會印一行「共用模式」或「複製模式（原因）」；`state` 事件的 `shared` 是 `true`。
+
 ## 網址參數
 
 | 參數 | 意思 |

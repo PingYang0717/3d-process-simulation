@@ -5,7 +5,7 @@ import { type Doc, isPending } from '../src/core/doc';
 import { type MoveOp, runOp, runSync, blockKey } from '../src/core/edit/engine';
 import { labelBrick } from '../src/core/struct/local';
 import { rowStats } from '../src/core/edit/rows';
-import { candidateTiles, chunkCodes, chunkSkippable } from '../src/core/mesh/faces';
+import { candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../src/core/mesh/faces';
 import { chunkKey, chunkVec, greedyChunk } from '../src/core/mesh/greedy';
 import { MeshPlanner, chunkSizeFor } from '../src/core/mesh/planner';
 import { updateStats } from '../src/core/struct/update';
@@ -141,6 +141,7 @@ function mesh(doc: Doc) {
       const chunks = planner.afterStep(r.changes);
       // 主圖層
       let mainPrep = 0;
+      let mainPrepShared = 0;
       let mainMerge = 0;
       let mainCount = 0;
       for (const [cx, cy, cz] of chunks) {
@@ -153,6 +154,11 @@ function mesh(doc: Doc) {
         const tiles = candidateTiles(doc.cur, n, cx, cy, cz);
         const codes = chunkCodes('main', src(), view, n, cx, cy, cz);
         mainPrep += performance.now() - t;
+        // 共用模式（plan v25 工作包 7）：主工人只算候選面、收磚表的表值，讀格子在幫手上
+        const ts = performance.now();
+        candidateTiles(doc.cur, n, cx, cy, cz);
+        chunkTableCells(doc.cur, n, cx, cy, cz);
+        mainPrepShared += performance.now() - ts;
         t = performance.now();
         greedyChunk(codes, n, chunkKey(cx, cy, cz), [cx * n, cy * n, cz * n], tiles);
         mainMerge += performance.now() - t;
@@ -168,12 +174,12 @@ function mesh(doc: Doc) {
         return true;
       });
       const s = prepSel(list, after);
-      runs.push({ chunks: chunks.length, mainCount, mainPrep, mainMerge, selChunks: list.length, selRead: s.read, selPrep: s.prepMs, selMerge: s.mergeMs });
+      runs.push({ chunks: chunks.length, mainCount, mainPrep, mainPrepShared, mainMerge, selChunks: list.length, selRead: s.read, selPrep: s.prepMs, selMerge: s.mergeMs });
       doc.undo();
     }
     const med = (k: string) => r1(median(runs.map((x) => x[k])));
-    const row = { name: b.name, chunks: runs[0].chunks, mainChunks: runs[0].mainCount, mainPrepMs: med('mainPrep'), mainMergeMs: med('mainMerge'), selChunks: runs[0].selChunks, selRead: runs[0].selRead, selPrepMs: med('selPrep'), selMergeMs: med('selMerge'), selTotalMs: r1(med('selPrep') + med('selMerge')) };
-    console.log(`${b.name}：主圖層 ${row.mainChunks}/${row.chunks} 塊，準備 ${row.mainPrepMs}、合併 ${row.mainMergeMs} ms；選取圖層排 ${row.selChunks} 塊、讀格子 ${row.selRead} 塊，準備 ${row.selPrepMs}、合併 ${row.selMergeMs}，合計 ${row.selTotalMs} ms`);
+    const row = { name: b.name, chunks: runs[0].chunks, mainChunks: runs[0].mainCount, mainPrepMs: med('mainPrep'), mainPrepSharedMs: med('mainPrepShared'), mainMergeMs: med('mainMerge'), selChunks: runs[0].selChunks, selRead: runs[0].selRead, selPrepMs: med('selPrep'), selMergeMs: med('selMerge'), selTotalMs: r1(med('selPrep') + med('selMerge')) };
+    console.log(`${b.name}：主圖層 ${row.mainChunks}/${row.chunks} 塊，準備 ${row.mainPrepMs}（共用模式 ${row.mainPrepSharedMs}）、合併 ${row.mainMergeMs} ms；選取圖層排 ${row.selChunks} 塊、讀格子 ${row.selRead} 塊，準備 ${row.selPrepMs}、合併 ${row.selMergeMs}，合計 ${row.selTotalMs} ms`);
     out.push(row);
   }
   // 點選 Poly

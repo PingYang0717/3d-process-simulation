@@ -11,6 +11,11 @@ const first = (e: MessageEvent) => {
   const canShare = typeof SharedArrayBuffer !== 'undefined' && (self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
   const shared = (init.shared ?? canShare) && canShare;
   const n = init.helpers ?? helperCount(navigator.hardwareConcurrency || 4);
+  console.info(
+    shared
+      ? `[體素] 共用模式（SharedArrayBuffer）：幫手直接讀資料池；幫手 ${Math.max(1, n)} 個`
+      : `[體素] 複製模式：${canShare ? '網址指定 shared=0' : '頁面沒有跨來源隔離（crossOriginIsolated 為 false）'}，幫手拿到的是複製的資料；幫手 ${Math.max(1, n)} 個`,
+  );
   new Owner(webPort(scope), {
     shared,
     makePool: (slots) => {

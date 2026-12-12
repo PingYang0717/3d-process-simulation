@@ -38,6 +38,10 @@ export function inlinePair(): [Port, Port] {
 let ch: MessageChannel | null = null;
 const waiting: (() => void)[] = [];
 export function tick(): Promise<void> {
+  // Node：MessagePort 一次會連續處理最多 1,000 則訊息才回到事件迴圈，用 MessageChannel 一直讓出時，
+  // parentPort 進來的取消與查詢會被餓死（plan v25 工作包 5 發現）。setImmediate 每次都會先處理 I/O 與其他 port。
+  const si = (globalThis as { setImmediate?: (f: () => void) => unknown }).setImmediate;
+  if (si) return new Promise((r) => si(r));
   if (typeof MessageChannel === 'undefined') return new Promise((r) => setTimeout(r, 0));
   if (!ch) {
     ch = new MessageChannel();

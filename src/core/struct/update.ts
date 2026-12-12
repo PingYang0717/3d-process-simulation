@@ -13,6 +13,7 @@ import { type Box, AIR, B, BS, bkey, bkeyVec, scanKey } from '../types';
 import { type MoveHint, type SInfo, type StructPatch, type Structures, UnionFind, firstKey, fragId, globalBox } from './graph';
 import type { SlotLabels } from './local';
 import { nameByVotes } from './names';
+import type { Progress } from '../edit/engine';
 
 interface FragRec {
   id: number;
@@ -27,8 +28,18 @@ let pairFirst = new Int32Array(4096);
 
 export const updateStats = { changedCells: 0, frags: 0, voteCells: 0, ms: 0, phases: {} as Record<string, number> };
 
-export function updateStructures(st: Structures, before: BrickTable, after: BrickTable, changes: BrickChange[], move: MoveHint | null): StructPatch {
+/** 讓出的間隔（plan v25 工作包 5.2）：各階段之間，以及階段 1、4、6 的磚迴圈每 64 塊磚檢查一次。 */
+const YIELD_MS = 8;
+const TICK: Progress = { phase: 'structs', done: 0, total: 0, cancellable: false };
+
+/**
+ * 一步之後的名牌更新（產生器：中途讓出，cancellable: false）。回傳 patch，還沒套用（由 PendingCommit.finish 套用）。
+ * 套用之前不改 st.byId、st.owner、st.order（會動到的只有 st.keySeq、st.nextId 與磚內名牌快取）。
+ */
+export function* updateStructures(st: Structures, before: BrickTable, after: BrickTable, changes: BrickChange[], move: MoveHint | null): Generator<Progress, StructPatch> {
   const t0 = performance.now();
+  let ty = t0;
+  const due = () => performance.now() - ty > YIELD_MS;
   let tp = t0;
   let last = '1';
   const phase = (n: string) => {
@@ -56,7 +67,12 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   }
   const brickInfo = new Map<number, BInfo>();
   let changedCells = 0;
+  let nb = 0;
   for (const [bk, c] of changed) {
+    if ((++nb & 63) === 0 && due()) {
+      yield TICK;
+      ty = performance.now();
+    }
     const ol = st.labelsOf(c.before);
     const nl = st.labelsOf(c.after);
     const od = c.before >= 0 ? st.pool.data(c.before) : null;
@@ -136,6 +152,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   }
   updateStats.changedCells = changedCells;
   if (!R) return emptyPatch(st);
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
 
   phase('2');
   // 2. touched：R 外擴一格裡有格子的結構（舊的表）
@@ -171,6 +191,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
       }
 
   phase('3');
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
   // 3. 節點：換掉的磚的新片段（各自一個）、lost 結構在沒換的磚裡的片段（各自一個）、其他結構（整個一個）
   const nodeIdx = new Map<number, number>();
   const nodeKeys: number[] = [];
@@ -230,9 +254,18 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   };
 
   phase('4');
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
   // 4. 相連：active 的磚和六個鄰居貼著的面
   const faceJoins: [number, number][] = [];
+  nb = 0;
   for (const bk of active) {
+    if ((++nb & 63) === 0 && due()) {
+      yield TICK;
+      ty = performance.now();
+    }
     const [bx, by, bz] = bkeyVec(bk);
     const ca = brickAt(after, bx, by, bz);
     for (let a = 0; a < 3; a++)
@@ -258,6 +291,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   for (const [p, q] of faceJoins) uf.union(p, q);
 
   phase('5');
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
   // 5. 每一團：有沒有新的格子、含哪些舊結構
   interface Group {
     nodes: number[];
@@ -327,6 +364,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   const classOfNode = (n: number) => (n < 0 ? -1 : (groupClass.get(uf.find(n)) ?? -1));
 
   phase('6');
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
   // 6. 投票
   const votes: [number, number, number][] = [];
   classes.forEach((c, ci) => {
@@ -352,6 +393,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
     const oi = prevIndex.get(o)!;
     for (const [bk, fis] of s.bricks) {
       if (changed.has(bk)) continue;
+      if ((++nb & 63) === 0 && due()) {
+        yield TICK;
+        ty = performance.now();
+      }
       const [bx, by, bz] = bkeyVec(bk);
       const ol = st.labelsOf(brickAt(before, bx, by, bz));
       for (const fi of fis) {
@@ -361,6 +406,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
     }
   }
   for (const [bk, info] of brickInfo) {
+    if ((++nb & 63) === 0 && due()) {
+      yield TICK;
+      ty = performance.now();
+    }
     const [bx, by, bz] = bkeyVec(bk);
     for (const [key, [n, first]] of info.pairs) {
       const of = Math.floor(key / 65536) - 1;
@@ -391,6 +440,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
     const s = st.byId.get(o)!;
     const oi = prevIndex.get(o)!;
     for (const [bk, fis] of s.bricks) {
+      if ((++nb & 63) === 0 && due()) {
+        yield TICK;
+        ty = performance.now();
+      }
       const [bx, by, bz] = bkeyVec(bk);
       const ol = st.labelsOf(brickAt(before, bx, by, bz));
       const want = new Uint8Array(ol.frags.length + 1);
@@ -448,6 +501,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   });
 
   phase('7');
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
   // 7. 編號（清單順序）：搬自 relabelInPlace
   const keptId = new Map(kept.map((k) => [k.old.id, k.info.id]));
   const comps: number[] = prevOrder.map((id) => keptId.get(id) ?? id);
@@ -485,6 +542,10 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   comps.length = n;
 
   phase('8');
+  if (due()) {
+    yield TICK;
+    ty = performance.now();
+  }
   // 8. 補丁：換掉的結構、片段歸屬
   const removed: SInfo[] = [];
   const removedIds = new Set<number>();
@@ -522,7 +583,6 @@ export function updateStructures(st: Structures, before: BrickTable, after: Bric
   };
   patch.bytes = patch.own.length * 24 + (patch.before.length + patch.after.length) * 200 + (comps.length + prevOrder.length) * 8;
   phase('end');
-  st.reapply(patch);
   updateStats.ms = performance.now() - t0;
   updateStats.frags = nodeKeys.length;
   return patch;

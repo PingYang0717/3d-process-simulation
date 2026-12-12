@@ -25,6 +25,8 @@ export interface Rows {
   wa: number[];
   /** 結構的排的變化點：每排兩個數（緩衝起點、筆數）。 */
   wc: number[];
+  /** 這一次的變化點緩衝。 */
+  cb: CpBuf;
   /** 要動的排：結構的排在前（依 rowKey），旁邊跟著動的排在後（依找到的順序）。 */
   order: number[];
   nStruct: number;
@@ -35,6 +37,15 @@ export interface RowStats {
   cells: number;
 }
 export const rowStats: RowStats = { rows: 0, cells: 0 };
+
+/**
+ * 讓出（plan v25 工作包 5.1）：排的外層迴圈每 256 排看一次離上次讓出多久，超過 8 毫秒就 yield。
+ * 「上次讓出時間」是模組層級的，由 runOp 在每次讓出後更新（巢狀的產生器不必互相傳時間）。
+ * 產生器只在外層迴圈；walk 與寫入的內層迴圈是一般函式。
+ */
+export const rowClock = { t: 0 };
+const YIELD_MS = 8;
+const due = () => performance.now() - rowClock.t > YIELD_MS;
 
 
 /** 磚內 index：沿軸 a 的第 lq 格，另外兩軸 lu、lw（都是 0..15）。 */
@@ -48,6 +59,30 @@ const brickRef = (ov: Overlay, a: number, bq: number, bu: number, bw: number) =>
  */
 let CP = new Int32Array(3 * 8192);
 let cpN = 0;
+
+/**
+ * 每一次 pushCuts 有自己的變化點緩衝（工作包 5）：規則做到一半讓出時，唯讀查詢（probe）也會跑 pushCuts，
+ * 不能蓋掉暫停中那一步的變化點。CP／cpN 是「目前使用中」的緩衝；讓出前存回、繼續後再取出。
+ */
+interface CpBuf {
+  a: Int32Array;
+  n: number;
+}
+const freeBufs: CpBuf[] = [];
+const takeBuf = (): CpBuf => freeBufs.pop() ?? { a: new Int32Array(3 * 8192), n: 0 };
+const useBuf = (b: CpBuf) => {
+  CP = b.a;
+  cpN = b.n;
+};
+const keepBuf = (b: CpBuf) => {
+  b.a = CP;
+  b.n = cpN;
+};
+/** 用完的 pushCuts 結果：變化點緩衝放回（給下一次 pushCuts 用）。 */
+export function releaseRows(r: Rows) {
+  freeBufs.push(r.cb);
+}
+
 function cpPush(p: number, m: number, t: number) {
   if (cpN + 3 > CP.length) {
     const n = new Int32Array(CP.length * 2);
@@ -203,9 +238,11 @@ export function shiftSeg(ov: Overlay, a: number, u: number, w: number, q0: numbe
 }
 
 /** 結構 id（選取標記）每一排在 s 方向最外側那一格。 */
-function structCuts(ov: Overlay, id: number, a: number, s: number): Map<number, number> {
+function* structCuts(ov: Overlay, id: number, a: number, s: number): Generator<void, Map<number, number>> {
   const cut = new Map<number, number>();
+  let nb = 0;
   for (const [k, t] of ov.tags) {
+    if ((++nb & 63) === 0 && due()) yield;
     const [bx, by, bz] = bkeyVec(k);
     for (let i = 0; i < t.length; i++) {
       if (t[i] !== id) continue;
@@ -224,9 +261,9 @@ function structCuts(ov: Overlay, id: number, a: number, s: number): Map<number, 
 /** 沿 a 的內容範圍外一格（含）：走到這裡一定是空氣。 */
 const edges = (ov: Overlay, a: number) => [lo(ov.bounds, a) - 1, hi(ov.bounds, a) + 1];
 
-/** 這一步要動的每一排（舊核心的 pushCuts）。 */
-export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
-  const cut = structCuts(ov, id, a, s);
+/** 這一步要動的每一排（舊核心的 pushCuts）。產生器：中途讓出。 */
+export function* pushCuts(ov: Overlay, id: number, a: number, s: number): Generator<void, Rows> {
+  const cut = yield* structCuts(ov, id, a, s);
   const keys = [...cut.keys()].sort((p, q) => p - q);
   const all = new Map<number, number>();
   const order: number[] = [];
@@ -238,8 +275,16 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
   const wq: number[] = [];
   const wa: number[] = [];
   const wc: number[] = [];
-  cpN = 0;
+  const cb = takeBuf();
+  cb.n = 0;
+  useBuf(cb);
+  let nr = 0;
   for (const r of keys) {
+    if ((++nr & 255) === 0 && due()) {
+      keepBuf(cb);
+      yield;
+      useBuf(cb);
+    }
     const c = cut.get(r)!;
     all.set(r, c);
     if (Number.isNaN(first)) first = c;
@@ -269,6 +314,11 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
     for (const sd of seeds) {
       stack.push(sd);
       while (stack.length) {
+        if ((++nr & 255) === 0 && due()) {
+          keepBuf(cb);
+          yield;
+          useBuf(cb);
+        }
         const r = stack.pop()!;
         const L = all.get(r)!;
         const u = rowU(r);
@@ -281,18 +331,36 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
     }
   }
   rowStats.rows += order.length;
-  return { all, order, nStruct, wq, wa, wc };
+  keepBuf(cb);
+  return { all, order, nStruct, wq, wa, wc, cb };
 }
 
 /**
  * 外推一格：每一排從切口外一格往外走到「再碰到自己」或內容外框外一格，記下最外面那一格空的 W；
  * 全部的排都找得到 W 才寫入（切口外一格到 W 整段往外移一格，切口外一格補上切口的材質）。
  */
-export function grow1(ov: Overlay, id: number, a: number, s: number): Block | null {
-  const { all, order, nStruct, wq, wa, wc } = pushCuts(ov, id, a, s);
+export function* grow1(ov: Overlay, id: number, a: number, s: number): Generator<void, Block | null> {
+  const rows = yield* pushCuts(ov, id, a, s);
+  try {
+    const r = yield* grow1Rows(ov, id, a, s, rows);
+    keepBuf(rows.cb);
+    return r;
+  } finally {
+    releaseRows(rows);
+  }
+}
+
+function* grow1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows): Generator<void, Block | null> {
+  const { all, order, nStruct, wq, wa, wc, cb } = rows;
+  useBuf(cb);
   const [e0, e1] = edges(ov, a);
   const plan: number[] = [];
   for (let k = 0; k < order.length; k++) {
+    if ((k & 255) === 255 && due()) {
+      keepBuf(cb);
+      yield;
+      useBuf(cb);
+    }
     const r = order[k];
     const u = rowU(r);
     const w = rowW(r);
@@ -318,6 +386,11 @@ export function grow1(ov: Overlay, id: number, a: number, s: number): Block | nu
   }
   // 寫入：c..W 整段往外移一格；照變化點只寫有變的格子（計畫階段記的變化點到這裡仍然有效：各排不重疊）
   for (let p = 0; p < plan.length; p += 4) {
+    if ((p & 1023) === 1020 && due()) {
+      keepBuf(cb);
+      yield;
+      useBuf(cb);
+    }
     const r = plan[p];
     writeShift(ov, a, rowU(r), rowW(r), plan[p + 2], plan[p + 3], plan[p + 1], s, true);
   }
@@ -331,11 +404,28 @@ export const GONE: Block = { why: 'min' };
  * 內縮一格：每一排拿掉切口那一格，外面跟著動的那一串往內移一格。串裡有空的＝只移到最外面那一格空的為止（它多一格）；
  * 碰到自己而中間沒有空的＝空出來的那一格變空氣。結構已經一格都不剩＝GONE。
  */
-export function shrink1(ov: Overlay, id: number, a: number, s: number): Block | null {
-  const { all, order, nStruct, wq, wa, wc } = pushCuts(ov, id, a, s);
+export function* shrink1(ov: Overlay, id: number, a: number, s: number): Generator<void, Block | null> {
+  const rows = yield* pushCuts(ov, id, a, s);
+  try {
+    const r = yield* shrink1Rows(ov, id, a, s, rows);
+    keepBuf(rows.cb);
+    return r;
+  } finally {
+    releaseRows(rows);
+  }
+}
+
+function* shrink1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows): Generator<void, Block | null> {
+  const { all, order, nStruct, wq, wa, wc, cb } = rows;
   if (!nStruct) return GONE;
+  useBuf(cb);
   const [e0, e1] = edges(ov, a);
   for (let k = 0; k < order.length; k++) {
+    if ((k & 255) === 255 && due()) {
+      keepBuf(cb);
+      yield;
+      useBuf(cb);
+    }
     const r = order[k];
     const u = rowU(r);
     const w = rowW(r);

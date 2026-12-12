@@ -2,8 +2,8 @@
 import type { Doc } from '../doc';
 import { type Vec3, B, BS, axisOf, bkeyVec } from '../types';
 import { Overlay } from './overlay';
-import { posA, pushCuts, rowKey } from './rows';
-import { tagSelection } from './engine';
+import { posA, pushCuts, releaseRows, rowKey } from './rows';
+import { runSync, tagSelection } from './engine';
 
 export interface ProbeQuery {
   keys: string[];
@@ -32,7 +32,7 @@ export function probe(doc: Doc, q: ProbeQuery): ProbeResult {
     const ov = new Overlay(doc.pool, t);
     const { tags, ids } = tagSelection(ov, st, [key]);
     if (!tags.length) continue;
-    const rows = pushCuts(ov, tags[0], a, s);
+    const rows = runSync(pushCuts(ov, tags[0], a, s));
     // 每一排從切口（旁邊的排）或切口外一格（結構的排）走到停下的地方：走過的結構都會跟著動
     const end = edgeOf(ov, a, s);
     for (const r of rows.order) {
@@ -49,6 +49,7 @@ export function probe(doc: Doc, q: ProbeQuery): ProbeResult {
         if (id >= 0) follow.add(id);
       }
     }
+    releaseRows(rows);
   }
   for (const id of selfIds) follow.delete(id);
   return { follow: [...follow].map((id) => st.byId.get(id)!.comp.key), ...vanish(doc, keys, a) };

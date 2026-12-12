@@ -7,7 +7,7 @@ import { type BrickChange, Txn } from './store/txn';
 import { type Scenario, type Step, disposeScenario, newScenario, pushStep, redo, resetChanges, stepBytes, undo } from './history/history';
 import { type SInfo, type StructPatch, Structures } from './struct/graph';
 import { updateStats, updateStructures } from './struct/update';
-import { type MoveOp, blockKey, runOp, runSync, tagSelection } from './edit/engine';
+import { type MoveOp, type Progress, blockKey, runOp, runSync, tagSelection } from './edit/engine';
 import { Overlay } from './edit/overlay';
 import { RowMasks } from './edit/rowmask';
 import { type Block, type Box, type Vec3, BS, bkeyVec } from './types';
@@ -26,6 +26,25 @@ export interface StepNote {
   done: number;
   stop: Block | null;
 }
+
+/**
+ * 進行中的提交（plan v25 工作包 5.2）：交易已經提交（新的磚表還沒變成目前），名牌更新可以分段做（中途讓出），
+ * 最後 finish 一次套用名牌、推進歷史（不可分割）。中途出錯呼叫 abort 放掉新磚表的槽位。
+ * 讓出期間 doc.scen.cur、doc.version、st.byId、st.owner、st.order 都還是上一個已提交的版本。
+ */
+export interface PendingCommit {
+  /** 新的磚表（還沒變成目前）。 */
+  table: BrickTable;
+  changes: BrickChange[];
+  /** 名牌更新（可讓出）。回傳 patch，還沒套用。 */
+  structs(): Generator<Progress, StructPatch>;
+  /** 套用名牌、推進歷史（同步、不可分割）。 */
+  finish(patch: StructPatch): StepResult;
+  /** 中途出錯：放掉新磚表的槽位。 */
+  abort(): void;
+}
+
+export const isPending = (r: PendingCommit | StepResult): r is PendingCommit => 'structs' in r;
 
 /** 名牌的整份快照（全部還原用）。 */
 export interface StructSnap {
@@ -118,8 +137,8 @@ export class Doc {
     return this.commit(ov, op, rep.done, blockKey(this.st, ov, rep.stop), ids);
   }
 
-  /** 提交暫存層：交易 → 名牌 → 歷史（這一段不讓出、不可取消；丟出例外時交易 abort）。 */
-  commit(ov: Overlay, op: MoveOp, done: number, stop: Block | null, ids: number[]): StepResult {
+  /** 交易提交（同步）：暫存層寫進新的磚表。沒有改到任何格子時回傳 StepResult。 */
+  beginCommit(ov: Overlay, op: MoveOp, done: number, stop: Block | null, ids: number[]): PendingCommit | StepResult {
     ov.release(0);
     const t0 = performance.now();
     this.metrics.reads = ov.reads;
@@ -136,29 +155,78 @@ export class Doc {
     this.metrics.commitMs = performance.now() - t0;
     if (!changes.length) return { done, stop, changed: false, version: this.scen.version, changes };
     const move = op.kind === 'translate' ? { ids: new Set(ids), shift: op.dir.map((v) => v * done) as Vec3 } : null;
-    return this.finish(table, changes, move, { op, done, stop });
+    return this.pending(table, changes, move, { op, done, stop });
   }
 
-  private finish(table: BrickTable, changes: BrickChange[], move: { ids: Set<number>; shift: Vec3 } | null, note: StepNote, patch?: StructPatch): StepResult {
+  /** 提交暫存層（同步版）：beginCommit → 名牌（不讓出）→ finish。對照腳本與不需要讓出的地方用。 */
+  commit(ov: Overlay, op: MoveOp, done: number, stop: Block | null, ids: number[]): StepResult {
+    const pc = this.beginCommit(ov, op, done, stop, ids);
+    return isPending(pc) ? this.runPending(pc) : pc;
+  }
+
+  private runPending(pc: PendingCommit): StepResult {
+    let patch: StructPatch;
     try {
-      let t0 = performance.now();
-      const p = patch ?? updateStructures(this.st, this.scen.cur, table, changes, move);
-      if (patch) this.st.reapply(patch);
-      const m = this.metrics;
-      m.structMs = performance.now() - t0;
-      m.changedCells = updateStats.changedCells;
-      m.frags = updateStats.frags;
-      m.bricks = changes.length;
-      t0 = performance.now();
-      const bytes = stepBytes(changes, p.bytes);
-      pushStep(this.scen, this.pool, table, { changes, structPatch: p, bytes, note });
-      m.historyMs = performance.now() - t0;
-      m.undoBytes = bytes;
+      patch = runSync(pc.structs());
     } catch (e) {
-      for (const c of changes) this.pool.release(c.after);
+      pc.abort();
       throw e;
     }
-    return { done: note.done, stop: note.stop, changed: true, version: this.scen.version, changes };
+    return pc.finish(patch);
+  }
+
+  private pending(table: BrickTable, changes: BrickChange[], move: { ids: Set<number>; shift: Vec3 } | null, note: StepNote): PendingCommit {
+    const before = this.scen.cur;
+    const version = this.scen.version;
+    let structMs = 0;
+    let ended = false;
+    const abort = () => {
+      if (ended) return;
+      ended = true;
+      for (const c of changes) this.pool.release(c.after);
+    };
+    const doc = this;
+    return {
+      table,
+      changes,
+      *structs() {
+        const g = updateStructures(doc.st, before, table, changes, move);
+        let t = performance.now();
+        let r = g.next();
+        structMs += performance.now() - t;
+        while (!r.done) {
+          yield r.value;
+          t = performance.now();
+          r = g.next();
+          structMs += performance.now() - t;
+        }
+        return r.value;
+      },
+      finish: (patch: StructPatch): StepResult => {
+        if (ended) throw new Error('提交已經結束');
+        if (this.scen.cur !== before || this.scen.version !== version) throw new Error('提交期間版本變了');
+        try {
+          let t0 = performance.now();
+          this.st.reapply(patch);
+          const m = this.metrics;
+          m.structMs = structMs + performance.now() - t0;
+          m.changedCells = updateStats.changedCells;
+          m.frags = updateStats.frags;
+          m.bricks = changes.length;
+          t0 = performance.now();
+          const bytes = stepBytes(changes, patch.bytes);
+          pushStep(this.scen, this.pool, table, { changes, structPatch: patch, bytes, note });
+          m.historyMs = performance.now() - t0;
+          m.undoBytes = bytes;
+        } catch (e) {
+          abort();
+          throw e;
+        }
+        ended = true;
+        return { done: note.done, stop: note.stop, changed: true, version: this.scen.version, changes };
+      },
+      abort,
+    };
   }
 
   /** 換材質：選到的結構的每一格寫成 m（plan v24 W9）。 */
@@ -177,7 +245,7 @@ export class Doc {
     const { table, changes } = txn.commit();
     const note: StepNote = { op: { kind: 'material', keys, m }, done: changes.length ? 1 : 0, stop: null };
     if (!changes.length) return { done: 0, stop: null, changed: false, version: this.scen.version, changes };
-    return this.finish(table, changes, null, note);
+    return this.runPending(this.pending(table, changes, null, note));
   }
 
   undo(): Step<StructPatch> | null {
@@ -216,7 +284,7 @@ export class Doc {
       own,
       bytes: own.length * 24,
     };
-    return this.finish(table, changes, null, { op: { kind: 'reset' }, done: 1, stop: null }, patch);
+    return this.pending(table, changes, null, { op: { kind: 'reset' }, done: 1, stop: null }).finish(patch);
   }
 
   /** 目前內容的外框。 */

@@ -1,7 +1,7 @@
 // 量測（plan v25 工作包 1.4）：npm run bench -- step|mesh|yield [scale] [--tag 名稱]
 // 結果寫入 bench/results/v25-<tag>-<子命令>.json（tag 預設 cur；第一次跑用 --tag base 當改前基準）。
 import { mkdirSync, writeFileSync } from 'node:fs';
-import type { Doc } from '../src/core/doc';
+import { type Doc, isPending } from '../src/core/doc';
 import { runOp, blockKey } from '../src/core/edit/engine';
 import { rowStats } from '../src/core/edit/rows';
 import { candidateTiles, chunkCodes, chunkSkippable } from '../src/core/mesh/faces';
@@ -162,7 +162,10 @@ function mesh(doc: Doc) {
   return { chunkSize: n, ops: out };
 }
 
-/** 用產生器跑一步：相鄰兩次讓出的最長間隔（提交還不會讓出時，整段提交算一個間隔）。 */
+/**
+ * 照 owner 的順序跑一步，量相鄰兩次讓出的最長間隔（plan v25 工作包 5.5）：
+ * 規則（runOp 讓出）→ beginCommit → 讓出一次 → 名牌（structs 讓出）→ finish。
+ */
 function yields(doc: Doc) {
   const out: Record<string, unknown>[] = [];
   for (const b of BENCH_OPS) {
@@ -172,29 +175,39 @@ function yields(doc: Doc) {
       const { ov, tags, ids } = doc.overlay(op.keys);
       const alive = tags.map(() => true);
       let maxRules = 0;
+      let maxCommit = 0;
       let n = 0;
       let t = performance.now();
       const g = runOp(ov, op, tags, alive);
       let r = g.next();
       while (!r.done) {
-        const now = performance.now();
-        maxRules = Math.max(maxRules, now - t);
+        maxRules = Math.max(maxRules, performance.now() - t);
         n++;
         t = performance.now();
         r = g.next();
       }
-      const now = performance.now();
-      maxRules = Math.max(maxRules, now - t);
+      const pc = doc.beginCommit(ov, op, r.value.done, blockKey(doc.st, ov, r.value.stop), ids);
+      maxRules = Math.max(maxRules, performance.now() - t);
       t = performance.now();
-      doc.commit(ov, op, r.value.done, blockKey(doc.st, ov, r.value.stop), ids);
-      const commit = performance.now() - t;
-      gaps.push(Math.max(maxRules, commit));
-      if (i === 0) out.push({ name: b.name, yields: n, maxRulesGapMs: r1(maxRules), commitGapMs: r1(commit) });
+      if (isPending(pc)) {
+        const sg = pc.structs();
+        let sr = sg.next();
+        while (!sr.done) {
+          maxCommit = Math.max(maxCommit, performance.now() - t);
+          n++;
+          t = performance.now();
+          sr = sg.next();
+        }
+        pc.finish(sr.value);
+      }
+      maxCommit = Math.max(maxCommit, performance.now() - t);
+      gaps.push(Math.max(maxRules, maxCommit));
+      if (i === 0) out.push({ name: b.name, yields: n, maxRulesGapMs: r1(maxRules), commitGapMs: r1(maxCommit) });
       doc.undo();
     }
     const row = out[out.length - 1] as Record<string, number>;
     row.maxGapMs = r1(median(gaps));
-    console.log(`${b.name}：讓出 ${row.yields} 次；規則最長間隔 ${row.maxRulesGapMs} ms、提交 ${row.commitGapMs} ms；最長間隔（中位數）${row.maxGapMs} ms`);
+    console.log(`${b.name}：讓出 ${row.yields} 次；規則最長間隔 ${row.maxRulesGapMs} ms、提交最長間隔 ${row.commitGapMs} ms；最長間隔（中位數）${row.maxGapMs} ms`);
   }
   return out;
 }

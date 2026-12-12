@@ -12,6 +12,10 @@ import { nodePort } from '../../src/core/worker/transport';
 import type { ChunkMesh } from '../../src/core/mesh/greedy';
 import type { Comp, PushOp, Vec3 } from '../../src/core/types';
 import { eqBytes, ok, pass, rng, section } from './util';
+import { isPending } from '../../src/core/doc';
+import { runOp, runSync } from '../../src/core/edit/engine';
+import { checkInvariants } from '../../src/core/history/history';
+import { loadDoc } from './cases';
 
 const DIRS: Vec3[] = [
   [0, -1, 0],
@@ -227,4 +231,134 @@ export async function run(args: string[]) {
   }
 
   for (const p of ps) p.c.dispose();
+
+  await yieldingChecks();
+  abortCheck();
+}
+
+/** plan v25 工作包 5.4／5.5：讓出期間的唯讀查詢、寫入排隊、做到一半取消（預覽與非預覽）。×3 簡單範例。 */
+async function yieldingChecks() {
+  section('threads：讓出期間（×3 fin 平移 1；plan v25 工作包 5.5）');
+  const p = start({ name: '複製×2', shared: false, helpers: 2 });
+  await p.c.ready;
+  await p.c.load({ demo: 1, scale: 3 }, MATERIALS);
+  await p.c.idle();
+  const comps = p.c.structs();
+  const fin = comps.find((c) => c.mat === 3)!.key;
+  const poly = comps.find((c) => c.mat === 6)!.key;
+  const ray = { origin: [200, -50, 150] as Vec3, dir: [0, 1, 0] as Vec3 };
+  const sq = { book: 'cur' as const, axis: 1 as const, at: 150 };
+  const pick0 = JSON.stringify(await p.c.pick(ray));
+  const slice0 = await p.c.slice(sq);
+  const v0 = p.c.version;
+  // 1. 進行中每 20 ms 送一次 pick 與 slice：每個查詢 100 ms 內回覆、內容是上一個版本的
+  {
+    let applied = false;
+    const lat: number[] = [];
+    let wrong = 0;
+    const qs: Promise<void>[] = [];
+    const op: PushOp = { kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 };
+    const ap = p.c.apply(op).then((r) => {
+      applied = true;
+      return r;
+    });
+    // 寫入排隊：第二個寫入在第一個還在做的時候送出，要排在後面
+    const second = p.c.apply({ kind: 'push', keys: [poly], dir: [0, -1, 0], n: 1 });
+    while (!applied) {
+      const t = performance.now();
+      qs.push(
+        Promise.all([p.c.pick(ray), p.c.slice(sq)]).then(([h, s]) => {
+          if (applied) return;
+          lat.push(performance.now() - t);
+          if (JSON.stringify(h) !== pick0 || !eqBytes(s.mats, slice0.mats)) wrong++;
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await Promise.all(qs);
+    const r1 = await ap;
+    const r2 = await second;
+    const max = Math.max(0, ...lat);
+    ok(lat.length >= 3, `進行中的查詢太少（${lat.length} 組）`);
+    ok(max < 100, `進行中的查詢最慢 ${max.toFixed(0)} ms（要 100 ms 以內）`);
+    ok(!wrong, `進行中的查詢有 ${wrong} 組不是上一個版本的答案`);
+    ok(r1.version === v0 + 1 && r2.version === v0 + 2, `寫入順序：第一個 ${r1.version}、第二個 ${r2.version}（應為 ${v0 + 1}、${v0 + 2}）`);
+    if (lat.length >= 3 && max < 100 && !wrong) pass(`fin 平移 1 進行中 ${lat.length} 組 pick＋slice，最慢 ${max.toFixed(0)} ms，內容都是上一個版本的；之後送的寫入排在後面`);
+    await p.c.undo();
+    await p.c.undo();
+    await p.c.idle();
+  }
+  const before = await dump(p);
+  // 2. 非預覽：規則做到一半取消 → 狀態和沒做過相同
+  {
+    let n = 0;
+    const req = p.c.call('apply', { kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 }, { onProgress: (g) => (g.phase === 'rules' && n++ === 0 ? p.c.cancelCall(req.id) : undefined) });
+    const err = await req.then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    const after = await dump(p);
+    if (ok(n > 0 && err === 'cancelled' && after.version === before.version && sameDump(before, after), `非預覽取消：進度 ${n}、回覆 ${err || '完成'}、資料${sameDump(before, after) ? '相同' : '不同'}`)) pass(`非預覽：一格的規則做到一半取消（進度回報 ${n} 次），資料、結構、版本號和沒做過相同`);
+  }
+  // 3. 預覽：拖到 1；再拖到 6 做到一半被取消 → 回到第 1 格；提交＝直接做 1 格
+  {
+    await p.c.apply({ kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 });
+    await p.c.idle();
+    const want = await dump(p);
+    await p.c.undo();
+    await p.c.idle();
+    await p.c.preview.start({ keys: [fin], kind: 'translate', dir: [1, 0, 0] });
+    await p.c.preview.to(1);
+    // previewTo 不回報進度：100 ms 後取消（一格要好幾百 ms，取消時一定停在一格的規則中間）
+    const t = performance.now();
+    const req = p.c.call('previewTo', { n: 6, seq: 999 });
+    setTimeout(() => p.c.cancelCall(req.id), 100);
+    const err = await req.then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    const n = performance.now() - t;
+    const back = await p.c.preview.to(1);
+    await p.c.apply({ fromPreview: true });
+    await p.c.idle();
+    const got = await dump(p);
+    const same = JSON.stringify(got.box) === JSON.stringify(want.box) && eqBytes(got.data, want.data) && JSON.stringify(got.comps) === JSON.stringify(want.comps);
+    if (ok(n < 400 && err === 'cancelled' && back.done === 1 && same, `預覽取消：${n.toFixed(0)} ms 後回覆 ${err || '完成'}、拖回 ${back.done}、提交後${same ? '相同' : '不同'}`)) pass(`預覽：拖到 6 做到一半取消（${n.toFixed(0)} ms 回覆）後回到第 1 格，提交的結果＝直接做 1 格`);
+  }
+  p.c.dispose();
+}
+
+/** plan v25 工作包 5.4 第 6 條：交易已提交、名牌更新中途丟例外 → abort 放掉新磚表的槽位，資料池用量回到提交前。 */
+function abortCheck() {
+  section('threads：提交中途出錯（plan v25 工作包 5.4 第 6 條）');
+  const doc = loadDoc({ demo: 1, scale: 3 });
+  const fin = doc.st.list().find((c) => c.mat === 3)!.key;
+  const used0 = doc.pool.used();
+  const v0 = doc.version;
+  const { ov, tags, ids } = doc.overlay([fin]);
+  const op = { kind: 'translate' as const, keys: [fin], dir: [1, 0, 0] as Vec3, n: 1 };
+  const rep = runSync(runOp(ov, op, tags, tags.map(() => true)));
+  const pc = doc.beginCommit(ov, op, rep.done, rep.stop, ids);
+  if (!isPending(pc)) return void ok(false, '這一步應該有改到格子');
+  const usedMid = doc.pool.used();
+  const g = pc.structs();
+  const mid = !g.next().done;
+  let threw = false;
+  try {
+    g.throw(new Error('故意的'));
+  } catch {
+    threw = true;
+    pc.abort();
+  }
+  let inv = '';
+  try {
+    checkInvariants(doc.pool, doc.scen);
+  } catch (e) {
+    inv = (e as Error).message;
+  }
+  ok(mid, '名牌更新應該至少讓出一次（才算中途）');
+  if (ok(threw && doc.pool.used() === used0 && doc.version === v0 && !inv, `中途出錯：用量 ${used0} → ${usedMid} → ${doc.pool.used()}、版本 ${doc.version}、不變量 ${inv || '成立'}`)) pass(`名牌更新中途丟例外：資料池用量 ${usedMid} → ${doc.pool.used()}（提交前 ${used0}），版本號不變，不變量成立`);
+  // 之後照常可以做
+  const r = doc.apply(op);
+  ok(r.changed && doc.version === v0 + 1, '出錯之後照常可以做下一步');
 }

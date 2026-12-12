@@ -2,7 +2,7 @@
 // 平移一格＝前面那一面外推一格＋後面那一面內縮一格。規則見 rows.ts。
 import type { Structures } from '../struct/graph';
 import { type Block, type Vec3, BS, axisOf } from '../types';
-import { GONE, grow1, shrink1 } from './rows';
+import { GONE, grow1, rowClock, shrink1 } from './rows';
 import type { Overlay } from './overlay';
 
 export interface MoveOp {
@@ -37,8 +37,8 @@ export function tagSelection(ov: Overlay, st: Structures, keys: string[]): { tag
   return { tags, ids };
 }
 
-/** 一格（所有選到的結構依序）。做不到回傳原因（呼叫端 rollback）。alive 原地改（縮到消失的結構之後跳過）。 */
-export function unitStep(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]): Block | null {
+/** 一格（所有選到的結構依序）。做不到回傳原因（呼叫端 rollback）。alive 原地改（縮到消失的結構之後跳過）。產生器：中途讓出。 */
+export function* unitStep(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]): Generator<void, Block | null> {
   const a = axisOf(op.dir);
   const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
   let any = false;
@@ -47,9 +47,9 @@ export function unitStep(ov: Overlay, op: MoveOp, tags: number[], alive: boolean
     const id = tags[k];
     let r: Block | null;
     if (op.kind === 'translate') {
-      r = grow1(ov, id, a, s);
-      if (!r) shrink1(ov, id, a, -s);
-    } else r = op.n > 0 ? grow1(ov, id, a, s) : shrink1(ov, id, a, s);
+      r = yield* grow1(ov, id, a, s);
+      if (!r) yield* shrink1(ov, id, a, -s);
+    } else r = op.n > 0 ? yield* grow1(ov, id, a, s) : yield* shrink1(ov, id, a, s);
     if (r === GONE) alive[k] = false;
     else if (r) return r;
     else any = true;
@@ -64,33 +64,41 @@ export interface EngineReport {
 
 /**
  * 從第 from 格做到第 |n| 格（每一格之前 checkpoint，暫存層的第 i 層＝做完 i 格的樣子）。
- * 每 8 毫秒讓出一次（取消與唯讀查詢可以進來）。
+ * 每 8 毫秒讓出一次（取消與唯讀查詢可以進來）：每一格之間，以及一格的規則做到一半（plan v25 工作包 5.1）。
+ * 做到一半被取消：預覽由 PreviewSession.abort 回到這一格之前；非預覽整個暫存層丟掉。
  */
 export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[], from = 0): Generator<Progress, EngineReport> {
   const steps = Math.abs(op.n);
   let done = from;
   let stop: Block | null = null;
-  let t0 = performance.now();
+  rowClock.t = performance.now();
   for (; done < steps && tags.length; done++) {
     const cp = ov.checkpoint();
     const aliveBefore = alive.slice();
-    const blk = unitStep(ov, op, tags, alive);
+    const g = unitStep(ov, op, tags, alive);
+    let r = g.next();
+    while (!r.done) {
+      yield { phase: 'rules', done, total: steps, cancellable: true };
+      rowClock.t = performance.now();
+      r = g.next();
+    }
+    const blk = r.value;
     if (blk) {
       ov.rollback(cp);
       alive.splice(0, alive.length, ...aliveBefore);
       stop = blk;
       break;
     }
-    if (performance.now() - t0 > 8) {
+    if (performance.now() - rowClock.t > 8) {
       yield { phase: 'rules', done: done + 1, total: steps, cancellable: true };
-      t0 = performance.now();
+      rowClock.t = performance.now();
     }
   }
   return { done, stop };
 }
 
 /** 同步跑完（對照腳本與不需要讓出的地方）。 */
-export function runSync<T>(g: Generator<Progress, T>): T {
+export function runSync<T>(g: Generator<unknown, T>): T {
   for (;;) {
     const r = g.next();
     if (r.done) return r.value;

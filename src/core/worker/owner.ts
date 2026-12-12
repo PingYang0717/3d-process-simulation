@@ -1,12 +1,12 @@
-// 擁有者（plan v24 §3.2、§3.9）：唯一的寫入者。寫入類請求嚴格依到達順序一次一個；規劃階段每 8 毫秒讓出，
-// 讓出時處理取消與唯讀查詢（訊息處理函式只會在讓出時被叫到，所以唯讀查詢讀的一定是上一個已提交的版本）。
-// 「提交 → 名牌 → 歷史 → 發布」這一段是同步的，不讓出、不可取消。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
+// 擁有者（plan v24 §3.2、§3.9）：唯一的寫入者。寫入類請求嚴格依到達順序一次一個；規則每 8 毫秒讓出（一格做到一半也會，
+// plan v25 工作包 5），讓出時處理取消與唯讀查詢（訊息處理函式只會在讓出時被叫到，所以唯讀查詢讀的一定是上一個已提交的版本）。
+// 交易提交之後的名牌更新也分段讓出，但不可取消；「套用名牌 → 歷史 → 發布」不讓出。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
 import { demoComplexVolume, demoVolume } from '../demo';
-import { Doc, type StepResult } from '../doc';
+import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { type MoveOp, blockKey, runOp } from '../edit/engine';
 import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
-import { diffSummary, structureChanges } from '../history/diff';
+import { diffSummarySteps, structureChanges } from '../history/diff';
 import { type LayerId, candidateTiles, chunkCodes, chunkPadBox, chunkSkippable } from '../mesh/faces';
 import { type ChunkMesh, chunkKey, chunkVec } from '../mesh/greedy';
 import { surfaceHandles } from '../mesh/handles';
@@ -366,7 +366,7 @@ export class Owner {
     if ('fromPreview' in op) {
       const s = this.session;
       if (!s || !s.valid) throw new Error('stale');
-      res = s.commit();
+      res = await this.finishCommit(id, s.beginCommit());
       // 預覽的網格留到 main 圖層重建完才拿掉（不會先閃回舊的）
       this.session = null;
       this.lingering = true;
@@ -387,11 +387,33 @@ export class Owner {
         r = g.next();
       }
       this.doc.metrics.rulesMs = performance.now() - t0;
-      // 提交 → 名牌 → 歷史 → 發布：不讓出
-      res = this.doc.commit(ov, mop, r.value.done, blockKey(this.doc.st, ov, r.value.stop), ids);
+      res = await this.finishCommit(id, this.doc.beginCommit(ov, mop, r.value.done, blockKey(this.doc.st, ov, r.value.stop), ids));
     }
     if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
     return this.stepReply(res, t0);
+  }
+
+  /**
+   * 交易已提交：名牌更新分段做（中途讓出，不檢查取消），最後 finish 一次套用（plan v25 工作包 5.3）。
+   * 讓出期間進來的唯讀查詢讀上一個版本；寫入照舊排隊；出錯時 abort 放掉新磚表的槽位。
+   */
+  private async finishCommit(id: number, pc: PendingCommit | StepResult): Promise<StepResult> {
+    if (!isPending(pc)) return pc;
+    try {
+      // 交易提交之後先讓出一次（交易本身要幾十 ms）
+      await tick();
+      const g = pc.structs();
+      let r = g.next();
+      while (!r.done) {
+        this.progress(id, r.value.phase, r.value.done, r.value.total, false);
+        await tick();
+        r = g.next();
+      }
+      return pc.finish(r.value);
+    } catch (e) {
+      pc.abort();
+      throw e;
+    }
   }
 
   private async previewTo(id: number, q: { n: number; seq: number }): Promise<PreviewReply> {
@@ -482,11 +504,34 @@ export class Owner {
     this.emit({ event: 'structs', version: this.doc.version, full, removed, upserted, order: list.map((c) => c.key) });
   }
 
+  /**
+   * 摘要（各材質格數、和原始不同的格數與外框、可否復原重做）。和原始逐格比要幾十 ms：分段算、中途讓出，
+   * 算完才送（plan v25 工作包 5：讓出期間的查詢在 100 ms 內回覆）。算的途中又有新的一步／復原，舊的放棄、由新的送。
+   */
+  private summarySeq = 0;
   private emitSummary() {
+    void this.summaryLater(++this.summarySeq);
+  }
+  private async summaryLater(seq: number) {
+    const doc = this.doc;
+    const cur = doc.cur;
     const counts = new Float64Array(256);
     for (const c of this.published.values()) counts[c.mat] += c.count;
-    const d = diffSummary(this.doc);
-    this.emit({ event: 'summary', version: this.doc.version, counts, diffCount: d.count, diffBox: d.box, undoable: this.doc.scen.undo.length, redoable: this.doc.scen.redo.length });
+    const version = doc.version;
+    const undoable = doc.scen.undo.length;
+    const redoable = doc.scen.redo.length;
+    const g = diffSummarySteps(doc);
+    let t = performance.now();
+    let r = g.next();
+    while (!r.done) {
+      if (performance.now() - t > 8) {
+        await tick();
+        if (seq !== this.summarySeq || doc.cur !== cur) return;
+        t = performance.now();
+      }
+      r = g.next();
+    }
+    this.emit({ event: 'summary', version, counts, diffCount: r.value.count, diffBox: r.value.box, undoable, redoable });
   }
 
   /** 顯示視窗＝原始模型四周各加 24 格，聯集目前內容的外框各加 8 格。 */

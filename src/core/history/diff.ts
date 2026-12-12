@@ -31,12 +31,23 @@ export function diffBricks(doc: Doc): Vec3[] {
 const brickBytes = (doc: Doc, code: number, out: Uint8Array) => (code >= 0 ? doc.pool.data(code) : out.fill(-code - 1));
 
 export function diffSummary(doc: Doc): DiffSummary {
+  const g = diffSummarySteps(doc);
+  for (;;) {
+    const r = g.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** 同 diffSummary，每 64 塊磚讓出一次（owner 在一步之後分段算，plan v25 工作包 5）。 */
+export function* diffSummarySteps(doc: Doc): Generator<void, DiffSummary> {
   const bricks = diffBricks(doc);
   let count = 0;
   let box: Box | null = null;
   const ta = new Uint8Array(BS);
   const tb = new Uint8Array(BS);
+  let n = 0;
   for (const [bx, by, bz] of bricks) {
+    if ((++n & 63) === 0) yield;
     const a = brickBytes(doc, brickAt(doc.cur, bx, by, bz), ta);
     const b = brickBytes(doc, brickAt(doc.base, bx, by, bz), tb);
     for (let i = 0; i < BS; i++) {

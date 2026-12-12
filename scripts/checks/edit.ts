@@ -1,10 +1,12 @@
 // check edit（plan v25 工作包 1.3）：固定案例的指紋；預覽拖來拖去再提交＝直接 apply；每一步不變量；重播相同。
 import { checkInvariants } from '../../src/core/history/history';
 import { computeRowMask, rowUniform } from '../../src/core/edit/rowmask';
+import { lastWalk, posA, resetChangePoints, shiftSeg, walk, writeShift } from '../../src/core/edit/rows';
+import type { Overlay } from '../../src/core/edit/overlay';
 import { type Action, type Model, act, loadDoc, randomAction } from './cases';
 import { diffPrints, prints } from './fingerprint';
 import { compareFile } from './golden';
-import { ok, pass, rng, section } from './util';
+import { eqBytes, ok, pass, rng, section } from './util';
 
 /** 同一串移動：A 直接 apply，B 用預覽（拖到 n+2、拉回 1、再到 n、提交）；每一步指紋相同、不變量成立。 */
 function previewVsApply(name: string, model: Model, seed: number, steps: number) {
@@ -47,6 +49,7 @@ export function run(_args: string[]) {
   previewVsApply('簡單範例 ×1', { demo: 1, scale: 1 }, 101, 40);
   previewVsApply('複雜範例 ×1', { demo: 2, scale: 1 }, 202, 40);
   rowMaskCheck();
+  changePointCheck();
 }
 
 // ---------------------------------------------------------------- 工作包 3：整排同材質摘要
@@ -121,4 +124,72 @@ function rowMaskCheck() {
   }
   verify();
   if (ok(!wrong, `暫存層寫入之後，摘要為 1 卻不是整排同材質 ${wrong} 排`)) pass(`暫存層隨機寫 2,000 格（含 checkpoint／rollback）：${ov.masks.size} 塊複本、${checked.toLocaleString()} 個為 1 的位元都確實整排同材質`);
+}
+
+// ---------------------------------------------------------------- 工作包 4：照變化點寫入＝shiftSeg
+
+function changePointCheck() {
+  section('edit：照變化點寫入＝shiftSeg（plan v25 工作包 4.3）');
+  const doc = loadDoc({ demo: 1, scale: 1 });
+  const R = rng(41);
+  const comps = doc.st.list();
+  let bad = 0;
+  let rows = 0;
+  let tagged = 0;
+  let cross = 0;
+  const same = (A: Overlay, B: Overlay) => {
+    if (A.data.size !== B.data.size || A.tags.size !== B.tags.size) return false;
+    for (const [k, d] of A.data) if (!eqBytes(d, B.data.get(k) ?? new Uint8Array(0))) return false;
+    for (const [k, t] of A.tags) {
+      const u = B.tags.get(k);
+      if (!u || !eqBytes(new Uint8Array(t.buffer), new Uint8Array(u.buffer))) return false;
+    }
+    return true;
+  };
+  for (let g = 0; g < 400 && rows < 2000 && !bad; g++) {
+    const c0 = R.pick(comps.filter((c) => c.count < 60000));
+    const A = doc.overlay([c0.key]).ov;
+    const B = doc.overlay([c0.key]).ov;
+    for (let i = 0; i < 20 && rows < 2000; i++) {
+      const a = R.int(0, 2);
+      const s = R.next() < 0.5 ? 1 : -1;
+      const out = i % 2 === 0;
+      // 排穿過選到的結構（含選取標記）；切口在結構裡或旁邊
+      const bb = c0.bbox;
+      const x = R.int(bb.x0, bb.x1);
+      const y = R.int(bb.y0, bb.y1);
+      const z = R.int(bb.z0, bb.z1);
+      const p = [x, y, z];
+      const u = a === 0 ? y : x;
+      const w = a === 2 ? y : z;
+      const c = p[a] + R.int(-3, 3);
+      const lo = a === 0 ? A.bounds.x0 : a === 1 ? A.bounds.y0 : A.bounds.z0;
+      const hi = a === 0 ? A.bounds.x1 : a === 1 ? A.bounds.y1 : A.bounds.z1;
+      resetChangePoints();
+      const q = walk(A, a, u, w, c, s, 1, lo - 1, hi + 1, null);
+      const { air, cp0, n } = lastWalk();
+      let to: number;
+      if (out) {
+        if (Number.isNaN(air)) continue;
+        to = air;
+        writeShift(A, a, u, w, cp0, n, to, s, true);
+        shiftSeg(B, a, u, w, c, s, Math.abs(to - c) + 1, true);
+      } else {
+        const end = Number.isNaN(air) ? q : air + s;
+        const K = Math.abs(end - c) - 1;
+        to = c + K * s;
+        writeShift(A, a, u, w, cp0, n, to, s, false);
+        shiftSeg(B, a, u, w, c, s, K + 1, false);
+      }
+      rows++;
+      if (A.tag(...posA(a, c, u, w))) tagged++;
+      if (c >> 4 !== to >> 4) cross++;
+      if (!same(A, B)) {
+        bad++;
+        ok(false, `第 ${rows} 排（軸 ${a}、方向 ${s}、${out ? '外推' : '內縮'}、u ${u} w ${w} c ${c} to ${to}）：照變化點寫入和 shiftSeg 不同`);
+        break;
+      }
+    }
+  }
+  if (!bad) pass(`${rows} 排（外推、內縮各半；跨磚 ${cross} 排；有選取標記的暫存層 ${tagged} 排）照變化點寫入的結果和 shiftSeg 相同`);
 }

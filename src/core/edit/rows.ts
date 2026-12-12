@@ -23,6 +23,8 @@ export interface Rows {
   /** 結構的排（order 的前 nStruct 個）往外走的結果：停在哪一格、最外面那一格空的。 */
   wq: number[];
   wa: number[];
+  /** 結構的排的變化點：每排兩個數（緩衝起點、筆數）。 */
+  wc: number[];
   /** 要動的排：結構的排在前（依 rowKey），旁邊跟著動的排在後（依找到的順序）。 */
   order: number[];
   nStruct: number;
@@ -41,28 +43,58 @@ const lstride = (a: number) => (a === 0 ? 1 : a === 1 ? 16 : 256);
 const brickRef = (ov: Overlay, a: number, bq: number, bu: number, bw: number) => (a === 0 ? ov.ref(bq, bu, bw) : a === 1 ? ov.ref(bu, bq, bw) : ov.ref(bu, bw, bq));
 
 /**
- * 從 q0 沿 s 走，直到碰到選取標記 id（回傳那一格）或走出 [e0, e1]（回傳出界的那一格）。
- * air＝走過的最外面那一格空的（NaN＝沒有）；F 有給就記下走過的非空材質。整塊同材質、沒有標記的磚整段跳過。
+ * 變化點（plan v25 工作包 4.1）：走排時記下這一排（材質, 標記）和前一格不同的位置，每個 3 個 int（位置、材質、標記）。
+ * 第一個是切口那一格（起點）。可重用的緩衝，不夠時加倍；每一次 pushCuts 從頭用。
+ */
+let CP = new Int32Array(3 * 8192);
+let cpN = 0;
+function cpPush(p: number, m: number, t: number) {
+  if (cpN + 3 > CP.length) {
+    const n = new Int32Array(CP.length * 2);
+    n.set(CP);
+    CP = n;
+  }
+  CP[cpN++] = p;
+  CP[cpN++] = m;
+  CP[cpN++] = t;
+}
+
+/**
+ * 從切口 c 的外一格沿 s 走，直到碰到選取標記 id（回傳那一格）或走出 [e0, e1]（回傳出界的那一格）。
+ * air＝走過的最外面那一格空的（NaN＝沒有）；F 有給就記下走過的非空材質。
+ * 整塊同材質、沒有標記的磚，或這一排在磚裡整排同材質、沒有標記（工作包 3）：整段跳過，只和前一格比第一格。
+ * 邊走邊記變化點（walkCp0 起 walkCpN 個）。
  */
 let walkAir = NaN;
-function walk(ov: Overlay, a: number, u: number, w: number, q0: number, s: number, id: number, e0: number, e1: number, F: Uint8Array | null): number {
-  let q = q0;
+let walkCp0 = 0;
+let walkCpN = 0;
+export function walk(ov: Overlay, a: number, u: number, w: number, c: number, s: number, id: number, e0: number, e1: number, F: Uint8Array | null): number {
   let air = NaN;
   const bu = u >> 4;
   const bw = w >> 4;
   const lu = u & 15;
   const lw = w & 15;
   const st = s * lstride(a);
+  const cp0 = cpN;
+  // 起點：切口那一格
+  let pm = getA(ov, a, c, u, w);
+  let pt = tagA(ov, a, c, u, w);
+  cpPush(c, pm, pt);
+  let q = c + s;
   while (q >= e0 && q <= e1) {
     const bq = q >> 4;
     brickRef(ov, a, bq, bu, bw);
     const end = s > 0 ? Math.min(e1, bq * 16 + 15) : Math.max(e0, bq * 16);
     const rd = ov.rd;
     const rt = ov.rt;
-    // 整塊同材質、沒有標記；或這一排在這塊磚裡整排同材質、沒有標記（plan v25 工作包 3.4）：整段當成同一格
     if (!rt && (!rd || (ov.rc && rowUniform(ov.rc, a, lu, lw)))) {
       ov.reads++;
       const m = rd ? rd[lidx(a, q & 15, lu, lw)] : ov.ru;
+      if (m !== pm || pt !== 0) {
+        cpPush(q, m, 0);
+        pm = m;
+        pt = 0;
+      }
       if (isEmpty(m)) air = end;
       else if (F) F[m] = 1;
       q = end + s;
@@ -71,25 +103,64 @@ function walk(ov: Overlay, a: number, u: number, w: number, q0: number, s: numbe
     let i = lidx(a, q & 15, lu, lw);
     for (; s > 0 ? q <= end : q >= end; q += s, i += st) {
       ov.reads++;
-      if (rt && rt[i] === id) {
+      const t = rt ? rt[i] : 0;
+      if (rt && t === id) {
         walkAir = air;
+        walkCp0 = cp0;
+        walkCpN = (cpN - cp0) / 3;
         return q;
       }
       const m = rd ? rd[i] : ov.ru;
+      if (m !== pm || t !== pt) {
+        cpPush(q, m, t);
+        pm = m;
+        pt = t;
+      }
       if (isEmpty(m)) air = q;
       else if (F) F[m] = 1;
     }
   }
   walkAir = air;
+  walkCp0 = cp0;
+  walkCpN = (cpN - cp0) / 3;
   return q;
 }
 
 /**
+ * 照變化點寫入（工作包 4.2）。out＝外推：c < p ≤ to 的變化點 p 寫入前一段的材質／標記（和 shiftSeg(out = true) 寫的格子與值相同）；
+ * 否則內縮：p − s 寫入 p 這一段的材質／標記（和 shiftSeg(out = false) 相同）。
+ */
+export function writeShift(ov: Overlay, a: number, u: number, w: number, cp0: number, n: number, to: number, s: number, out: boolean) {
+  let k = cp0 + 3;
+  for (let j = 1; j < n; j++, k += 3) {
+    const p = CP[k];
+    if (s > 0 ? p > to : p < to) break;
+    const pm = CP[k - 2];
+    const pt = CP[k - 1];
+    const m = CP[k + 1];
+    const t = CP[k + 2];
+    if (out) {
+      if (m !== pm) setA(ov, a, p, u, w, pm);
+      if (t !== pt) setTagA(ov, a, p, u, w, pt);
+    } else {
+      if (m !== pm) setA(ov, a, p - s, u, w, m);
+      if (t !== pt) setTagA(ov, a, p - s, u, w, t);
+    }
+  }
+}
+
+/** 測試用：目前緩衝的起點與筆數（上一次 walk）。 */
+export const lastWalk = () => ({ air: walkAir, cp0: walkCp0, n: walkCpN });
+export const resetChangePoints = () => {
+  cpN = 0;
+};
+
+/**
  * 一段排（q0 起沿 s 共 len 格）整段移一格，只寫有變的格子（相鄰兩格不同的地方）。
  * out＝往外（新的第 k 格＝舊的第 k-1 格，k ≥ 1）；否則往內（新的第 k 格＝舊的第 k+1 格，k < len-1）。
- * 整塊同材質、沒有標記的磚只比第一格。
+ * 整塊同材質、沒有標記的磚只比第一格。工作包 4 之後核心不再呼叫，留給測試當對照。
  */
-function shiftSeg(ov: Overlay, a: number, u: number, w: number, q0: number, s: number, len: number, out: boolean) {
+export function shiftSeg(ov: Overlay, a: number, u: number, w: number, q0: number, s: number, len: number, out: boolean) {
   const bu = u >> 4;
   const bw = w >> 4;
   const lu = u & 15;
@@ -166,6 +237,8 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
   const [e0, e1] = edges(ov, a);
   const wq: number[] = [];
   const wa: number[] = [];
+  const wc: number[] = [];
+  cpN = 0;
   for (const r of keys) {
     const c = cut.get(r)!;
     all.set(r, c);
@@ -174,8 +247,9 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
     order.push(r);
     const u = rowU(r);
     const w = rowW(r);
-    wq.push(walk(ov, a, u, w, c + s, s, id, e0, e1, F));
+    wq.push(walk(ov, a, u, w, c, s, id, e0, e1, F));
     wa.push(walkAir);
+    wc.push(walkCp0, walkCpN);
   }
   for (let m = 0; m < 256; m++) if (F[m] && !isEmpty(m)) anyF = true;
   const nStruct = order.length;
@@ -207,7 +281,7 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
     }
   }
   rowStats.rows += order.length;
-  return { all, order, nStruct, wq, wa };
+  return { all, order, nStruct, wq, wa, wc };
 }
 
 /**
@@ -215,7 +289,7 @@ export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
  * 全部的排都找得到 W 才寫入（切口外一格到 W 整段往外移一格，切口外一格補上切口的材質）。
  */
 export function grow1(ov: Overlay, id: number, a: number, s: number): Block | null {
-  const { all, order, nStruct, wq, wa } = pushCuts(ov, id, a, s);
+  const { all, order, nStruct, wq, wa, wc } = pushCuts(ov, id, a, s);
   const [e0, e1] = edges(ov, a);
   const plan: number[] = [];
   for (let k = 0; k < order.length; k++) {
@@ -223,19 +297,29 @@ export function grow1(ov: Overlay, id: number, a: number, s: number): Block | nu
     const u = rowU(r);
     const w = rowW(r);
     const c = all.get(r)!;
-    const q = k < nStruct ? wq[k] : walk(ov, a, u, w, c + s, s, id, e0, e1, null);
-    const air = k < nStruct ? wa[k] : walkAir;
+    let q: number;
+    let air: number;
+    let cp0: number;
+    let cn: number;
+    if (k < nStruct) {
+      q = wq[k];
+      air = wa[k];
+      cp0 = wc[2 * k];
+      cn = wc[2 * k + 1];
+    } else {
+      q = walk(ov, a, u, w, c, s, id, e0, e1, null);
+      air = walkAir;
+      cp0 = walkCp0;
+      cn = walkCpN;
+    }
     rowStats.cells += Math.abs(q - c);
     if (Number.isNaN(air)) return { why: 'self', mat: getA(ov, a, q, u, w), at: posA(a, q, u, w) };
-    plan.push(r, c, air);
+    plan.push(r, air, cp0, cn);
   }
-  // 寫入：c..W 整段往外移一格；只寫有變的格子（相鄰兩格不同的地方）
-  for (let p = 0; p < plan.length; p += 3) {
+  // 寫入：c..W 整段往外移一格；照變化點只寫有變的格子（計畫階段記的變化點到這裡仍然有效：各排不重疊）
+  for (let p = 0; p < plan.length; p += 4) {
     const r = plan[p];
-    const u = rowU(r);
-    const w = rowW(r);
-    const c = plan[p + 1];
-    shiftSeg(ov, a, u, w, c, s, Math.abs(plan[p + 2] - c) + 1, true);
+    writeShift(ov, a, rowU(r), rowW(r), plan[p + 2], plan[p + 3], plan[p + 1], s, true);
   }
   return null;
 }
@@ -248,7 +332,7 @@ export const GONE: Block = { why: 'min' };
  * 碰到自己而中間沒有空的＝空出來的那一格變空氣。結構已經一格都不剩＝GONE。
  */
 export function shrink1(ov: Overlay, id: number, a: number, s: number): Block | null {
-  const { all, order, nStruct, wq, wa } = pushCuts(ov, id, a, s);
+  const { all, order, nStruct, wq, wa, wc } = pushCuts(ov, id, a, s);
   if (!nStruct) return GONE;
   const [e0, e1] = edges(ov, a);
   for (let k = 0; k < order.length; k++) {
@@ -256,14 +340,27 @@ export function shrink1(ov: Overlay, id: number, a: number, s: number): Block | 
     const u = rowU(r);
     const w = rowW(r);
     const c = all.get(r)!;
-    const q = k < nStruct ? wq[k] : walk(ov, a, u, w, c + s, s, id, e0, e1, null);
-    const air = k < nStruct ? wa[k] : walkAir;
+    let q: number;
+    let air: number;
+    let cp0: number;
+    let cn: number;
+    if (k < nStruct) {
+      q = wq[k];
+      air = wa[k];
+      cp0 = wc[2 * k];
+      cn = wc[2 * k + 1];
+    } else {
+      q = walk(ov, a, u, w, c, s, id, e0, e1, null);
+      air = walkAir;
+      cp0 = walkCp0;
+      cn = walkCpN;
+    }
     rowStats.cells += Math.abs(q - c);
-    // c..to 往內移一格（to＝最外面那一格空的，或碰到自己之前那一格）
+    // c..to 往內移一格（to＝最外面那一格空的，或碰到自己之前那一格）；照變化點寫
     const end = Number.isNaN(air) ? q : air + s;
     const K = Math.abs(end - c) - 1;
-    shiftSeg(ov, a, u, w, c, s, K + 1, false);
     const to = c + K * s;
+    writeShift(ov, a, u, w, cp0, cn, to, s, false);
     if (Number.isNaN(air)) setA(ov, a, to, u, w, AIR);
     setTagA(ov, a, to, u, w, 0);
   }

@@ -1,0 +1,268 @@
+// 推拉一格的規則（plan v24 §3.5；搬自舊核心 volume.ts 的 pushCuts、grow1、shrink1，拿掉固定與模型邊界）。
+// 一排＝沿軸 a 的一條線；u、w＝另外兩軸（x 軸＝(y, z)、y 軸＝(x, z)、z 軸＝(x, y)）。
+// 排的編號 rowKey 依 (w, u) 由小到大，和舊核心的 r = pw × Du + pu 同順序（「一排取最先走到的那一層」和順序有關）。
+import { type Block, type Vec3, AIR, B, bkeyVec, hi, isEmpty, lo } from '../types';
+import type { Overlay } from './overlay';
+
+const OFF = 32768;
+const DIM = 65536;
+export const rowKey = (pu: number, pw: number) => (pw + OFF) * DIM + (pu + OFF);
+const rowU = (r: number) => (r % DIM) - OFF;
+const rowW = (r: number) => Math.floor(r / DIM) - OFF;
+
+const getA = (ov: Overlay, a: number, t: number, u: number, w: number) => (a === 0 ? ov.get(t, u, w) : a === 1 ? ov.get(u, t, w) : ov.get(u, w, t));
+const setA = (ov: Overlay, a: number, t: number, u: number, w: number, m: number) => (a === 0 ? ov.set(t, u, w, m) : a === 1 ? ov.set(u, t, w, m) : ov.set(u, w, t, m));
+const tagA = (ov: Overlay, a: number, t: number, u: number, w: number) => (a === 0 ? ov.tag(t, u, w) : a === 1 ? ov.tag(u, t, w) : ov.tag(u, w, t));
+const setTagA = (ov: Overlay, a: number, t: number, u: number, w: number, v: number) => (a === 0 ? ov.setTag(t, u, w, v) : a === 1 ? ov.setTag(u, t, w, v) : ov.setTag(u, w, t, v));
+export const posA = (a: number, t: number, u: number, w: number): Vec3 => (a === 0 ? [t, u, w] : a === 1 ? [u, t, w] : [u, w, t]);
+
+export interface Rows {
+  /** 每一排這一步的切口（沿 a 的座標）。 */
+  all: Map<number, number>;
+  /** 結構的排（order 的前 nStruct 個）往外走的結果：停在哪一格、最外面那一格空的。 */
+  wq: number[];
+  wa: number[];
+  /** 要動的排：結構的排在前（依 rowKey），旁邊跟著動的排在後（依找到的順序）。 */
+  order: number[];
+  nStruct: number;
+}
+
+export interface RowStats {
+  rows: number;
+  cells: number;
+}
+export const rowStats: RowStats = { rows: 0, cells: 0 };
+
+
+/** 磚內 index：沿軸 a 的第 lq 格，另外兩軸 lu、lw（都是 0..15）。 */
+const lidx = (a: number, lq: number, lu: number, lw: number) => (a === 0 ? (lw * 16 + lu) * 16 + lq : a === 1 ? (lw * 16 + lq) * 16 + lu : (lq * 16 + lw) * 16 + lu);
+const lstride = (a: number) => (a === 0 ? 1 : a === 1 ? 16 : 256);
+const brickRef = (ov: Overlay, a: number, bq: number, bu: number, bw: number) => (a === 0 ? ov.ref(bq, bu, bw) : a === 1 ? ov.ref(bu, bq, bw) : ov.ref(bu, bw, bq));
+
+/**
+ * 從 q0 沿 s 走，直到碰到選取標記 id（回傳那一格）或走出 [e0, e1]（回傳出界的那一格）。
+ * air＝走過的最外面那一格空的（NaN＝沒有）；F 有給就記下走過的非空材質。整塊同材質、沒有標記的磚整段跳過。
+ */
+let walkAir = NaN;
+function walk(ov: Overlay, a: number, u: number, w: number, q0: number, s: number, id: number, e0: number, e1: number, F: Uint8Array | null): number {
+  let q = q0;
+  let air = NaN;
+  const bu = u >> 4;
+  const bw = w >> 4;
+  const lu = u & 15;
+  const lw = w & 15;
+  const st = s * lstride(a);
+  while (q >= e0 && q <= e1) {
+    const bq = q >> 4;
+    brickRef(ov, a, bq, bu, bw);
+    const end = s > 0 ? Math.min(e1, bq * 16 + 15) : Math.max(e0, bq * 16);
+    const rd = ov.rd;
+    const rt = ov.rt;
+    if (!rd && !rt) {
+      ov.reads++;
+      if (isEmpty(ov.ru)) air = end;
+      else if (F) F[ov.ru] = 1;
+      q = end + s;
+      continue;
+    }
+    let i = lidx(a, q & 15, lu, lw);
+    for (; s > 0 ? q <= end : q >= end; q += s, i += st) {
+      ov.reads++;
+      if (rt && rt[i] === id) {
+        walkAir = air;
+        return q;
+      }
+      const m = rd ? rd[i] : ov.ru;
+      if (isEmpty(m)) air = q;
+      else if (F) F[m] = 1;
+    }
+  }
+  walkAir = air;
+  return q;
+}
+
+/**
+ * 一段排（q0 起沿 s 共 len 格）整段移一格，只寫有變的格子（相鄰兩格不同的地方）。
+ * out＝往外（新的第 k 格＝舊的第 k-1 格，k ≥ 1）；否則往內（新的第 k 格＝舊的第 k+1 格，k < len-1）。
+ * 整塊同材質、沒有標記的磚只比第一格。
+ */
+function shiftSeg(ov: Overlay, a: number, u: number, w: number, q0: number, s: number, len: number, out: boolean) {
+  const bu = u >> 4;
+  const bw = w >> 4;
+  const lu = u & 15;
+  const lw = w & 15;
+  const st = s * lstride(a);
+  let k = 0;
+  let q = q0;
+  let pd = -1;
+  let pt = -1;
+  while (k < len) {
+    const bq = q >> 4;
+    brickRef(ov, a, bq, bu, bw);
+    const n = Math.min(len - k, s > 0 ? bq * 16 + 15 - q + 1 : q - bq * 16 + 1);
+    const rd = ov.rd;
+    const rt = ov.rt;
+    const ru = ov.ru;
+    const m = rd || rt ? n : 1;
+    let i = lidx(a, q & 15, lu, lw);
+    ov.reads += m;
+    for (let j = 0; j < m; j++, i += st) {
+      const d = rd ? rd[i] : ru;
+      const t = rt ? rt[i] : 0;
+      const kk = k + j;
+      if (kk > 0) {
+        const qq = q + j * s;
+        if (out) {
+          if (d !== pd) setA(ov, a, qq, u, w, pd);
+          if (t !== pt) setTagA(ov, a, qq, u, w, pt);
+        } else {
+          if (d !== pd) setA(ov, a, qq - s, u, w, d);
+          if (t !== pt) setTagA(ov, a, qq - s, u, w, t);
+        }
+      }
+      pd = d;
+      pt = t;
+    }
+    k += n;
+    q += n * s;
+  }
+}
+
+/** 結構 id（選取標記）每一排在 s 方向最外側那一格。 */
+function structCuts(ov: Overlay, id: number, a: number, s: number): Map<number, number> {
+  const cut = new Map<number, number>();
+  for (const [k, t] of ov.tags) {
+    const [bx, by, bz] = bkeyVec(k);
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== id) continue;
+      const x = bx * B + (i & 15);
+      const y = by * B + ((i >> 4) & 15);
+      const z = bz * B + (i >> 8);
+      const p = a === 0 ? x : a === 1 ? y : z;
+      const r = a === 0 ? rowKey(y, z) : a === 1 ? rowKey(x, z) : rowKey(x, y);
+      const c = cut.get(r);
+      if (c === undefined || (s > 0 ? p > c : p < c)) cut.set(r, p);
+    }
+  }
+  return cut;
+}
+
+/** 沿 a 的內容範圍外一格（含）：走到這裡一定是空氣。 */
+const edges = (ov: Overlay, a: number) => [lo(ov.bounds, a) - 1, hi(ov.bounds, a) + 1];
+
+/** 這一步要動的每一排（舊核心的 pushCuts）。 */
+export function pushCuts(ov: Overlay, id: number, a: number, s: number): Rows {
+  const cut = structCuts(ov, id, a, s);
+  const keys = [...cut.keys()].sort((p, q) => p - q);
+  const all = new Map<number, number>();
+  const order: number[] = [];
+  const F = new Uint8Array(256);
+  let anyF = false;
+  let uniform = true;
+  let first = NaN;
+  const [e0, e1] = edges(ov, a);
+  const wq: number[] = [];
+  const wa: number[] = [];
+  for (const r of keys) {
+    const c = cut.get(r)!;
+    all.set(r, c);
+    if (Number.isNaN(first)) first = c;
+    else if (c !== first) uniform = false;
+    order.push(r);
+    const u = rowU(r);
+    const w = rowW(r);
+    wq.push(walk(ov, a, u, w, c + s, s, id, e0, e1, F));
+    wa.push(walkAir);
+  }
+  for (let m = 0; m < 256; m++) if (F[m] && !isEmpty(m)) anyF = true;
+  const nStruct = order.length;
+  if (anyF && nStruct) {
+    const seeds = order.slice(0, nStruct);
+    if (!uniform) seeds.sort((p, q) => s * (cut.get(q)! - cut.get(p)!) || p - q);
+    const stack: number[] = [];
+    const visit = (u: number, w: number, L: number) => {
+      const nr = rowKey(u, w);
+      if (all.has(nr)) return;
+      const m = getA(ov, a, L, u, w);
+      if (isEmpty(m) || !F[m] || tagA(ov, a, L, u, w) === id) return;
+      all.set(nr, L);
+      order.push(nr);
+      stack.push(nr);
+    };
+    for (const sd of seeds) {
+      stack.push(sd);
+      while (stack.length) {
+        const r = stack.pop()!;
+        const L = all.get(r)!;
+        const u = rowU(r);
+        const w = rowW(r);
+        visit(u - 1, w, L);
+        visit(u + 1, w, L);
+        visit(u, w - 1, L);
+        visit(u, w + 1, L);
+      }
+    }
+  }
+  rowStats.rows += order.length;
+  return { all, order, nStruct, wq, wa };
+}
+
+/**
+ * 外推一格：每一排從切口外一格往外走到「再碰到自己」或內容外框外一格，記下最外面那一格空的 W；
+ * 全部的排都找得到 W 才寫入（切口外一格到 W 整段往外移一格，切口外一格補上切口的材質）。
+ */
+export function grow1(ov: Overlay, id: number, a: number, s: number): Block | null {
+  const { all, order, nStruct, wq, wa } = pushCuts(ov, id, a, s);
+  const [e0, e1] = edges(ov, a);
+  const plan: number[] = [];
+  for (let k = 0; k < order.length; k++) {
+    const r = order[k];
+    const u = rowU(r);
+    const w = rowW(r);
+    const c = all.get(r)!;
+    const q = k < nStruct ? wq[k] : walk(ov, a, u, w, c + s, s, id, e0, e1, null);
+    const air = k < nStruct ? wa[k] : walkAir;
+    rowStats.cells += Math.abs(q - c);
+    if (Number.isNaN(air)) return { why: 'self', mat: getA(ov, a, q, u, w), at: posA(a, q, u, w) };
+    plan.push(r, c, air);
+  }
+  // 寫入：c..W 整段往外移一格；只寫有變的格子（相鄰兩格不同的地方）
+  for (let p = 0; p < plan.length; p += 3) {
+    const r = plan[p];
+    const u = rowU(r);
+    const w = rowW(r);
+    const c = plan[p + 1];
+    shiftSeg(ov, a, u, w, c, s, Math.abs(plan[p + 2] - c) + 1, true);
+  }
+  return null;
+}
+
+/** 這個結構已經一格都不剩。 */
+export const GONE: Block = { why: 'min' };
+
+/**
+ * 內縮一格：每一排拿掉切口那一格，外面跟著動的那一串往內移一格。串裡有空的＝只移到最外面那一格空的為止（它多一格）；
+ * 碰到自己而中間沒有空的＝空出來的那一格變空氣。結構已經一格都不剩＝GONE。
+ */
+export function shrink1(ov: Overlay, id: number, a: number, s: number): Block | null {
+  const { all, order, nStruct, wq, wa } = pushCuts(ov, id, a, s);
+  if (!nStruct) return GONE;
+  const [e0, e1] = edges(ov, a);
+  for (let k = 0; k < order.length; k++) {
+    const r = order[k];
+    const u = rowU(r);
+    const w = rowW(r);
+    const c = all.get(r)!;
+    const q = k < nStruct ? wq[k] : walk(ov, a, u, w, c + s, s, id, e0, e1, null);
+    const air = k < nStruct ? wa[k] : walkAir;
+    rowStats.cells += Math.abs(q - c);
+    // c..to 往內移一格（to＝最外面那一格空的，或碰到自己之前那一格）
+    const end = Number.isNaN(air) ? q : air + s;
+    const K = Math.abs(end - c) - 1;
+    shiftSeg(ov, a, u, w, c, s, K + 1, false);
+    const to = c + K * s;
+    if (Number.isNaN(air)) setA(ov, a, to, u, w, AIR);
+    setTagA(ov, a, to, u, w, 0);
+  }
+  return null;
+}

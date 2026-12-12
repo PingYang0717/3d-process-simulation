@@ -27,9 +27,8 @@ export interface StructPatch {
   orderAfter: number[];
   keySeqBefore: number;
   keySeqAfter: number;
-  /** 換掉的磚的片段歸屬（復原時換回去）。 */
-  ownBefore: [number, number][];
-  ownAfter: [number, number][];
+  /** 片段歸屬的變化：[片段, 之前的結構, 之後的結構]（-1＝沒有）。 */
+  own: [number, number, number][];
   bytes: number;
 }
 
@@ -216,6 +215,40 @@ export class Structures {
     return this.owner.get(fragId(bkey(bx, by, bz), fi)) ?? -1;
   }
 
+  /** 一個範圍裡每一格的結構 id（-1＝空氣），x 最快、z 最慢。 */
+  idsBox(t: BrickTable, box: Box, out?: Int32Array, owner: Map<number, number> = this.owner): Int32Array {
+    const W = box.x1 - box.x0 + 1;
+    const H = box.y1 - box.y0 + 1;
+    const D = box.z1 - box.z0 + 1;
+    const o = out ?? new Int32Array(W * H * D);
+    o.fill(-1);
+    for (let bz = box.z0 >> 4; bz <= box.z1 >> 4; bz++)
+      for (let by = box.y0 >> 4; by <= box.y1 >> 4; by++)
+        for (let bx = box.x0 >> 4; bx <= box.x1 >> 4; bx++) {
+          const c = brickAt(t, bx, by, bz);
+          if (c === -1) continue;
+          const l = this.labelsOf(c);
+          const bk = bkey(bx, by, bz);
+          const ids = l.frags.map((_, fi) => owner.get(fragId(bk, fi)) ?? -9);
+          const x0 = Math.max(box.x0, bx * B);
+          const x1 = Math.min(box.x1, bx * B + 15);
+          const y0 = Math.max(box.y0, by * B);
+          const y1 = Math.min(box.y1, by * B + 15);
+          const z0 = Math.max(box.z0, bz * B);
+          const z1 = Math.min(box.z1, bz * B + 15);
+          for (let z = z0; z <= z1; z++)
+            for (let y = y0; y <= y1; y++) {
+              let k = ((z - box.z0) * H + (y - box.y0)) * W + (x0 - box.x0);
+              let i = (((z & 15) << 4) + (y & 15)) * B + (x0 & 15);
+              for (let x = x0; x <= x1; x++, k++, i++) {
+                const f = l.local ? l.local[i] - 1 : 0;
+                if (f >= 0) o[k] = ids[f];
+              }
+            }
+        }
+    return o;
+  }
+
   keyAt(t: BrickTable, x: number, y: number, z: number): string | null {
     const id = this.structAt(t, x, y, z);
     return id < 0 ? null : (this.byId.get(id)?.comp.key ?? null);
@@ -253,6 +286,30 @@ export class Structures {
     const loc = l.local;
     for (let i = 0; i < BS; i++) if (want[loc[i]]) out[i] = 1;
     return true;
+  }
+
+  /** 套用一步的名牌變化（update 算完、重做）。 */
+  reapply(p: StructPatch) {
+    for (const s of p.before) this.byId.delete(s.id);
+    for (const s of p.after) this.byId.set(s.id, s);
+    for (const [f, , a] of p.own) {
+      if (a < 0) this.owner.delete(f);
+      else this.owner.set(f, a);
+    }
+    this.order = p.orderAfter.slice();
+    this.keySeq = p.keySeqAfter;
+  }
+
+  /** 復原一步的名牌變化。 */
+  revert(p: StructPatch) {
+    for (const s of p.after) this.byId.delete(s.id);
+    for (const s of p.before) this.byId.set(s.id, s);
+    for (const [f, b] of p.own) {
+      if (b < 0) this.owner.delete(f);
+      else this.owner.set(f, b);
+    }
+    this.order = p.orderBefore.slice();
+    this.keySeq = p.keySeqBefore;
   }
 
   /** 改材質名稱：label 的前綴跟著換。 */

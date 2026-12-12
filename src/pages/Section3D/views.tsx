@@ -1,7 +1,6 @@
-// 3D 與小切面（plan v24 W6、W7）：網格、切面、拾取都在擁有者 Worker 裡；這裡只把收到的網格塊掛上場景、把滑鼠換成請求。
+// 3D（plan v24 W6、W7；v26 起沒有切面）：網格、拾取都在擁有者 Worker 裡；這裡只把收到的網格塊掛上場景、把滑鼠換成請求。
 // 網格的頂點是核心座標：整組掛在「負的視窗起點」下面，所以前端座標＝世界座標（y 翻轉）。
 import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
-import { useEvent } from '../../ui/useEvent';
 import {
   BoxGeometry,
   BufferAttribute,
@@ -40,16 +39,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ClientState, MeshesEvent, VoxelClient } from '../../core/client';
 import type { ChunkMesh } from '../../core/mesh/greedy';
 import { type Axis, type BBox, type Comp, type Dims, type Material, type Vec3, hexToRgb } from './model';
-import { SEL_RGB, drawSlice, sliceSize } from './drawSlice';
-import { SliceOverlay } from './SliceOverlay';
 import { type SelectMode, selectModeOf } from './editor';
 import type { Op } from './editor';
 import { faceName } from './stepWords';
 import { type FaceHandle, type Handle3D, HANDLE_PX, faceDragWords, faceHandles, faceSteps, facesCamera, pickHandle } from './handles3d';
 import { progressWords, useProgress } from '../../ui/useProgress';
-import type { SliceData } from '../../core/client';
 
 /** 選取層沿法線外推的量：固定值，相機再遠也不會和主網格共面閃爍。 */
+/** 選取的藍色（原本放在切面的 drawSlice.ts）。 */
+const SEL_RGB: Vec3 = [22, 119, 255];
 const INFLATE = 0.03;
 /** 改到的外框、拖拉預覽共用的顏色。 */
 const BRUSH_COLOR = 0xfa541c;
@@ -200,7 +198,6 @@ interface Ctx {
   edges: { group: Group; parts: Map<number, LineSegments>; material: LineBasicMaterial };
   selBox: LineSegments<BufferGeometry, LineBasicMaterial>;
   hoverBox: LineSegments<BufferGeometry, LineBasicMaterial>;
-  cross: LineSegments;
   mainSolid: { value: number };
   selSolid: { value: number };
   shared: Shared;
@@ -227,7 +224,6 @@ export function View3D({
   comps,
   sel,
   selBBox,
-  cursor,
   mode,
   tool = null,
   dimOthers = false,
@@ -252,7 +248,6 @@ export function View3D({
   comps: Map<string, Comp>;
   sel: Set<string>;
   selBBox: BBox | null;
-  cursor: Vec3;
   mode: ViewMode;
   /** handles＝有箭頭（按在箭頭上拖＝改）；null＝3D 上怎麼拖都只轉視角。 */
   tool?: 'handles' | null;
@@ -310,7 +305,7 @@ export function View3D({
     dirty.current = Math.max(dirty.current, 2);
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(kick, [state, materials, sel, selBBox, cursor, mode, busy, meshing, comps]);
+  useEffect(kick, [state, materials, sel, selBBox, mode, busy, meshing, comps]);
   const meshingRef = useRef(false);
   meshingRef.current = meshing;
   const busyRef = useRef(busy);
@@ -583,12 +578,10 @@ export function View3D({
       }, 50);
       kick();
     };
-    const cross = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: 0xd46b08, transparent: true, opacity: 0.5 }));
-    voxel.add(cross);
     const handleGroup = new Group();
     scene.add(handleGroup);
     handleGroupRef.current = handleGroup;
-    const c: Ctx = { renderer, scene, camera, controls, voxel, core, layers, edges, selBox, hoverBox, cross, mainSolid, selSolid, shared };
+    const c: Ctx = { renderer, scene, camera, controls, voxel, core, layers, edges, selBox, hoverBox, mainSolid, selSolid, shared };
     ctxRef.current = c;
 
     // ---- 網格塊：擁有者的 meshes 事件直接掛上場景 ----
@@ -1022,22 +1015,6 @@ export function View3D({
   const handleTip = (h: Handle3D, v: number) => (v ? `${words.drag(h.dir, v)} · 放開完成，Esc 取消` : faceTag(h));
   const handleOpOf = (d: NonNullable<typeof hdRef.current>) => (!d.v ? null : (faceOp?.(d.h.dir, d.v) ?? null));
 
-  // ---- 十字 ----
-  useEffect(() => {
-    const c = ctxRef.current;
-    if (!c) return;
-    const [x, y, z] = cursor;
-    c.cross.geometry.dispose();
-    c.cross.geometry = new BufferGeometry().setFromPoints([
-      new Vector3(0, y + 0.5, z + 0.5),
-      new Vector3(vol.X, y + 0.5, z + 0.5),
-      new Vector3(x + 0.5, 0, z + 0.5),
-      new Vector3(x + 0.5, vol.Y, z + 0.5),
-      new Vector3(x + 0.5, y + 0.5, 0),
-      new Vector3(x + 0.5, y + 0.5, vol.Z),
-    ]);
-  }, [cursor, vol.X, vol.Y, vol.Z]);
-
   /** 螢幕上一點的射線（前端座標：y 向下）。 */
   const frontRay = (clientX: number, clientY: number): { origin: Vec3; dir: Vec3 } | null => {
     const c = ctxRef.current;
@@ -1339,96 +1316,6 @@ function MeshBusy({ busy }: { busy?: boolean }) {
   return (
     <div className="mesh-busy" role="status">
       {text}
-    </div>
-  );
-}
-
-/** 切面：XY 正面（axis z）、XZ 上視（axis y）、YZ 側面（axis x）。資料是擁有者回來的 SliceData。 */
-export function SliceView({
-  data,
-  vol,
-  axis,
-  at,
-  materials,
-  cursor,
-  onPick,
-  onContext,
-  onStep,
-  onHover,
-}: {
-  data: SliceData | null;
-  vol: Dims;
-  axis: Axis;
-  at: number;
-  materials: Material[];
-  cursor: Vec3;
-  onPick: (p: Vec3, mode: SelectMode) => void;
-  onContext?: (p: Vec3, x: number, y: number) => void;
-  onStep: (delta: number) => void;
-  onHover?: (p: Vec3 | null) => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [W, H] = sliceSize(vol, axis);
-  const toVoxel = (u: number, v: number): Vec3 => (axis === 'z' ? [u, v, at] : axis === 'y' ? [u, at, v] : [at, v, u]);
-
-  useEffect(() => {
-    drawSlice(canvasRef.current!, data, axis, vol, materials);
-  }, [data, axis, vol, materials]);
-
-  const imgRef = useRef<HTMLDivElement>(null);
-  const fitRef = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: W, h: H });
-  useEffect(() => {
-    const ro = new ResizeObserver(([e]) => {
-      const s = Math.min(e.contentRect.width / W, e.contentRect.height / H);
-      setSize({ w: Math.floor(W * s), h: Math.floor(H * s) });
-    });
-    ro.observe(fitRef.current!);
-    return () => ro.disconnect();
-  }, [W, H]);
-
-  const step = useEvent(onStep);
-  useEffect(() => {
-    const el = imgRef.current!;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      step(e.deltaY > 0 ? 1 : -1);
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [step]);
-
-  const uvOf = (e: { clientX: number; clientY: number; currentTarget: HTMLElement }) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const u = Math.floor(((e.clientX - r.left) / r.width) * W);
-    const v = Math.floor(((e.clientY - r.top) / r.height) * H);
-    return u >= 0 && v >= 0 && u < W && v < H ? toVoxel(u, v) : null;
-  };
-
-  return (
-    <div className="slice-fit" ref={fitRef}>
-      <div
-        className="slice-img"
-        ref={imgRef}
-        style={{ width: size.w, height: size.h }}
-        onPointerDown={(e) => {
-          if (e.button !== 0) return;
-          const p = uvOf(e);
-          if (p) onPick(p, selectModeOf(e));
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          const p = uvOf(e);
-          if (p) onContext?.(p, e.clientX, e.clientY);
-        }}
-        onPointerMove={(e) => onHover?.(uvOf(e))}
-        onPointerLeave={() => onHover?.(null)}
-      >
-        <div style={{ position: 'absolute', inset: 0 }}>
-          <canvas ref={canvasRef} style={{ width: '100%', height: '100%', imageRendering: 'pixelated', display: 'block' }} />
-          <SliceOverlay axis={axis} W={W} H={H} cursor={cursor} />
-        </div>
-      </div>
     </div>
   );
 }

@@ -9,8 +9,7 @@ import { overlayOpen, typingIn, usePersisted } from '../../ui/persist';
 import { useEvent } from '../../ui/useEvent';
 import { setProgress } from '../../ui/progress';
 import { type BBox, type Comp, type Dims, type Material, type Vec3, MATERIALS, materialsFor, unionBBox } from './model';
-import { type ChangeRow, changeRows } from './changes';
-import { type FaceName, FACES, OPPOSITE, blockedText, faceName, faceOf, materialParts, namesOf, stepParts } from './stepWords';
+import { type FaceName, OPPOSITE, blockedText, faceName, faceOf, materialParts, namesOf, stepParts } from './stepWords';
 import { voxelClient } from './voxel';
 
 /** 一步的說明（plan v17 §5.5）：第一句、每種鄰居各一句；點它＝選回這一組結構。 */
@@ -40,7 +39,7 @@ export const DEMO_SCALE = 3;
 
 export const selectModeOf = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): SelectMode => (e.shiftKey ? 'add' : e.ctrlKey || e.metaKey ? 'toggle' : 'set');
 
-/** 面板上的兩個動作；換材質在右鍵選單。 */
+/** 拖箭頭的兩種動作（3D 標題列切換）；換材質在右鍵選單。 */
 export type Tool = 'push' | 'move';
 export type ViewMode = 'now' | 'orig';
 export type Op = PushOp;
@@ -49,8 +48,6 @@ export type Op = PushOp;
 const HISTORY_LIMIT = 50;
 /** 排隊的步驟上限。 */
 export const QUEUE_MAX = 3;
-/** 「每次 n 格」的上限。 */
-export const STEP_MAX = 20;
 
 const NO_SUMMARY: Omit<SummaryEvent, 'event'> = { version: 0, counts: new Float64Array(256), diffCount: 0, diffBox: null, undoable: 0, redoable: 0 };
 
@@ -68,12 +65,8 @@ export function useEditor() {
   /** 最後選的那個結構（箭頭畫在它上面）。 */
   const [lastKey, setLastKey] = useState<string | null>(null);
   const [hidden, setHidden] = useState<Set<number>>(new Set());
-  const [cursor, setCursor] = useState<Vec3>([0, 0, 0]);
   const [mode, setMode] = useState<ViewMode>('now');
   const [tool, setTool] = usePersisted<Tool>('v17tool', 'push', (v): v is Tool => v === 'push' || v === 'move');
-  const [face, setFace] = usePersisted<FaceName>('v17face', '上', (v): v is FaceName => FACES.some((f) => f.name === v));
-  const [stepN, setStepNRaw] = usePersisted('v17n', 1, (v): v is number => typeof v === 'number' && v >= 1 && v <= STEP_MAX);
-  const setStepN = (n: number) => setStepNRaw(Math.max(1, Math.min(STEP_MAX, Math.round(n) || 1)));
   /** 會讓選到的結構整個消失的一步：先問（safe＝縮到還保留它的那一步；null＝沒有）。 */
   const [ask, setAsk] = useState<{ op: Op; safe: Op | null; who: string } | null>(null);
   const [nmPerVoxel, setNmPerVoxel] = usePersisted('nmPerVoxel', 0.5, (v): v is number => typeof v === 'number' && v > 0);
@@ -94,11 +87,7 @@ export function useEditor() {
   // ---- 事件 ----
   useEffect(() => {
     const offs = [
-      client.on('state', (s) => {
-        setState(s);
-        // 視窗起點移動：十字跟著平移，畫面不跳
-        if (s.shift[0] || s.shift[1] || s.shift[2]) setCursor((c) => [c[0] + s.shift[0], c[1] + s.shift[1], c[2] + s.shift[2]]);
-      }),
+      client.on('state', (s) => setState(s)),
       client.on('structs', (e) => {
         const list = client.structs();
         setComps(list);
@@ -144,20 +133,6 @@ export function useEditor() {
     client.setView({ book: mode === 'orig' ? 'base' : 'cur', hidden, selection: mode === 'orig' ? [] : [...sel] });
   }, [client, ready, mode, hidden, sel]);
 
-  // ---- 「改了哪些」：每次版本變了問一次 ----
-  const [changeList, setChangeList] = useState<Awaited<ReturnType<typeof client.changes>>>([]);
-  useEffect(() => {
-    if (!structsReady) return;
-    let alive = true;
-    client.changes().then(
-      (cs) => alive && setChangeList(cs),
-      () => {},
-    );
-    return () => {
-      alive = false;
-    };
-  }, [client, structsReady, version, comps]);
-  const changes: ChangeRow[] = useMemo(() => changeRows(changeList, matName, nmPerVoxel), [changeList, matName, nmPerVoxel]);
 
   // ---- 箭頭的位置：貼在結構表面上、離外框中心最近的那一格 ----
   const [handles, setHandles] = useState<FaceHandle[] | null>(null);
@@ -335,19 +310,6 @@ export function useEditor() {
       running.current = false;
     }
   }, [client]);
-  /** 全部還原（plan v17 §5.8）：回到原始；它本身是一步，可以復原。 */
-  const resetAll = useCallback(async () => {
-    if (running.current) return;
-    running.current = true;
-    try {
-      const r = await client.reset();
-      if (!r.changed) return;
-      setNotes((n) => ({ hist: [...n.hist, { parts: ['全部還原（回到原始）'], keys: [] }].slice(-HISTORY_LIMIT), future: [] }));
-      setLast({ text: '已全部還原，輸出與原始相同', canUndo: true, at: Date.now() });
-    } finally {
-      running.current = false;
-    }
-  }, [client]);
 
   // ---- 選取 ----
   const compsRef = useRef(comps);
@@ -374,24 +336,16 @@ export function useEditor() {
     [message, matName],
   );
   const clearSel = useCallback(() => setSel(new Set()), []);
-  /** 點清單：選取並把十字移到它的中心。 */
-  const selectFromList = useCallback(
-    (key: string, mode: SelectMode) => {
-      selectKeys([key], mode);
-      const c = compsRef.current.find((x) => x.key === key);
-      if (c) setCursor([(c.bbox.x0 + c.bbox.x1) >> 1, (c.bbox.y0 + c.bbox.y1) >> 1, (c.bbox.z0 + c.bbox.z1) >> 1]);
-    },
-    [selectKeys],
-  );
-  /** 點到結構（3D 或切面）：key＝null 是點到空的地方。 */
+  /** 點清單：選取。 */
+  const selectFromList = useCallback((key: string, mode: SelectMode) => selectKeys([key], mode), [selectKeys]);
+  /** 點到結構（3D）：key＝null 是點到空的地方。 */
   const pickKey = useCallback(
-    (key: string | null, cell: Vec3 | null, mode: SelectMode = 'set') => {
+    (key: string | null, _cell: Vec3 | null, mode: SelectMode = 'set') => {
       if (!key) {
         if (mode === 'set') clearSel();
         return;
       }
       selectKeys([key], mode);
-      if (cell) setCursor(cell);
     },
     [selectKeys, clearSel],
   );
@@ -424,14 +378,6 @@ export function useEditor() {
   );
   /** 3D 箭頭拖 n 格 → Op（推拉＝外推／內縮那一面；平移＝往箭頭方向搬）。 */
   const faceOp = useCallback((dir: Vec3, n: number): Op | null => (tool === 'move' ? moveOp(faceName(dir), n) : pushOp(faceName(dir), n)), [tool, moveOp, pushOp]);
-  const push = useEvent((f: FaceName, n: number) => {
-    const op = pushOp(f, n);
-    if (op) commitAsk(op);
-  });
-  const move = useEvent((f: FaceName, n: number) => {
-    const op = moveOp(f, n);
-    if (op) commitAsk(op);
-  });
   /** 換材質。keys 省略＝目前選到的。 */
   const setMaterial = useEvent((m: number, keys?: string[]) => {
     const ks = keys ? keys.filter((k) => compByKey.has(k)) : editKeys;
@@ -439,52 +385,40 @@ export function useEditor() {
     commit({ kind: 'material', keys: ks, m });
   });
 
-  // ---- 試算（plan v24 §3.6）：只回「會帶動誰」與「縮幾格會消失」；同時最多一個在飛、永遠送最新的 ----
-  const [probe, setProbe] = useState<{ sig: string; p: ProbeResult } | null>(null);
+  // ---- 試算（plan v24 §3.6）：只回「會帶動誰」與「縮幾格會消失」 ----
   const sigOf = (op: { kind: string; keys: string[]; dir?: Vec3 }) => `${version}|${[...op.keys].sort().join(',')}|${op.kind}|${op.kind === 'push' ? op.dir?.join() : ''}`;
-  const probeOp = { kind: tool === 'move' ? 'translate' : 'push', keys: editKeys, dir: faceOf(face).d };
-  const probeSig = structsReady && editKeys.length ? sigOf(probeOp) : '';
-  const probeFly = useRef<{ inflight: boolean; pending: (() => void) | null }>({ inflight: false, pending: null });
-  useEffect(() => {
-    if (!probeSig) return;
-    const q = { ...probeOp, kind: probeOp.kind as 'push' | 'translate' };
-    const send = () => {
-      probeFly.current.inflight = true;
-      const sig = probeSig;
-      client
-        .probe(q)
-        .then((p) => {
-          const v = { sig, p };
-          probeRef.current = v;
-          setProbe(v);
-        })
-        .catch(() => {})
-        .finally(() => {
-          probeFly.current.inflight = false;
-          const next = probeFly.current.pending;
-          probeFly.current.pending = null;
-          next?.();
-        });
-    };
-    if (probeFly.current.inflight) probeFly.current.pending = send;
-    else send();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [probeSig]);
-  const probeNow = probe && probe.sig === probeSig ? probe.p : null;
-  /** 這一步要不要先問（內縮到選到的結構會整個消失）。 */
-  const needsAsk = useEvent((op: Op) => {
-    const v = probeNow?.vanishAt;
-    return op.kind === 'push' && op.n < 0 && !!v && faceName(op.dir) === face && -op.n >= v;
-  });
-  /** 送出一步；內縮到選到的結構會整個消失時先問。 */
-  const commitAsk = useEvent((op: Op) => {
-    const v = probeNow?.vanishAt;
-    if (op.kind === 'push' && v && needsAsk(op)) {
-      const keys = new Set(op.keys);
-      setAsk({ op, safe: v > 1 ? { ...op, n: -(v - 1) } : null, who: namesOf(comps.filter((c) => keys.has(c.key)), matName) });
-      return;
+  // 試算在 5,000 萬格要 0.2～1.4 秒（plan v26 U.3）：不在選取時先算，只在內縮放開時當場要（會不會讓結構整個消失）。
+  /** 拖拉中（index 的 usePreviewDrag 設定；目前只給之後的工作包用）。 */
+  const [dragging, setDragging] = useState(false);
+  /** 這一步的試算：已經有就直接用，沒有就跟擁有者要（只有內縮需要：會不會整個消失）。 */
+  const probeFor = async (op: Op): Promise<ProbeResult | null> => {
+    if (op.kind !== 'push') return null;
+    const sig = sigOf(op);
+    if (probeRef.current?.sig === sig) return probeRef.current.p;
+    try {
+      const p = await client.probe({ kind: 'push', keys: op.keys, dir: op.dir });
+      probeRef.current = { sig, p };
+      return p;
+    } catch {
+      return null;
     }
-    commit(op);
+  };
+  /** 這一步要不要先問（內縮到選到的結構會整個消失）。回傳 vanishAt，不用問就是 0。 */
+  const vanishCheck = useEvent(async (op: Op): Promise<number> => {
+    if (op.kind !== 'push' || op.n >= 0) return 0;
+    const v = (await probeFor(op))?.vanishAt ?? 0;
+    return v && -op.n >= v ? v : 0;
+  });
+  const askVanish = (op: Op, v: number) => {
+    if (op.kind === 'material') return;
+    const keys = new Set(op.keys);
+    setAsk({ op, safe: v > 1 ? { ...op, n: -(v - 1) } : null, who: namesOf(comps.filter((c) => keys.has(c.key)), matName) });
+  };
+  /** 送出一步；內縮到選到的結構會整個消失時先問。 */
+  const commitAsk = useEvent(async (op: Op) => {
+    const v = await vanishCheck(op);
+    if (v) askVanish(op, v);
+    else commit(op);
   });
   const answerAsk = useEvent((a: 'safe' | 'force' | 'cancel') => {
     const q = ask;
@@ -512,14 +446,9 @@ export function useEditor() {
         setNotes({ hist: [], future: [] });
         setSel(new Set());
         setHidden(new Set());
-        setProbe(null);
         probeRef.current = null;
         setAsk(null);
         setMode('now');
-        const [X, Y, Z] = info.dims;
-        // 視窗起點＝原始模型的外框各加 24 格：模型中心在前端座標
-        const o = client.origin;
-        setCursor([(X >> 1) - o[0], (Y >> 1) - o[1], (Z >> 1) - o[2]]);
         if (mm.spacing) setNmPerVoxel(mm.unit === 'um' ? mm.spacing[0] * 1000 : mm.spacing[0]);
         setLast({ text: '已載入。推拉時外面包著的材質會全部跟著移動；換材質在右鍵', canUndo: false, at: Date.now() });
         return info;
@@ -570,18 +499,7 @@ export function useEditor() {
   });
   const setMaterialColor = useEvent((id: number, color: string) => setMaterials((ms) => ms.map((m) => (m.id === id ? { ...m, color } : m))));
 
-  // ---- 十字 ----
-  const stepCursor = useEvent((axis: 'x' | 'y' | 'z', delta: number) =>
-    setCursor((c) => {
-      const a = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
-      const max = axis === 'x' ? vol.X : axis === 'y' ? vol.Y : vol.Z;
-      const next: Vec3 = [...c];
-      next[a] = Math.max(0, Math.min(max - 1, c[a] + delta));
-      return next;
-    }),
-  );
-
-  // ---- 鍵盤（plan v17 §5.6）：方向鍵對應模型的上下左右前後 ----
+  // ---- 鍵盤：復原、重做、同材質全選、Esc 取消選取（v26：編輯只用拖拉，沒有鍵盤推拉）----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typingIn(e.target) || overlayOpen()) return;
@@ -608,23 +526,10 @@ export function useEditor() {
         clearSel();
         return;
       }
-      const ae = document.activeElement as HTMLElement | null;
-      if (ae && ae.closest('[role=slider],.ant-select,.ant-input-number,input,textarea')) return;
-      const f = FACES.find((x) => x.key === e.key);
-      if (f && sel.size) {
-        e.preventDefault();
-        if (tool === 'move') move(f.name, stepN);
-        else setFace(f.name);
-        return;
-      }
-      if ((e.key === '+' || e.key === '=' || e.key === '-') && sel.size && tool === 'push') {
-        e.preventDefault();
-        push(face, e.key === '-' ? -stepN : stepN);
-      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, selectSame, clearSel, sel.size, tool, face, stepN, move, push, setFace]);
+  }, [undo, redo, selectSame, clearSel]);
 
   const out = {
     client,
@@ -637,7 +542,9 @@ export function useEditor() {
     ask,
     answerAsk,
     commitAsk,
-    needsAsk,
+    vanishCheck,
+    askVanish,
+    setDragging,
     meta,
     vol,
     comps,
@@ -650,10 +557,8 @@ export function useEditor() {
     diffCount,
     diffBox: summary.diffBox,
     counts: summary.counts,
-    changes,
     undo,
     redo,
-    resetAll,
     busy,
     queued,
     cancel,
@@ -673,28 +578,19 @@ export function useEditor() {
     selectSame,
     hidden,
     toggleHidden,
-    cursor,
-    setCursor,
-    stepCursor,
     mode,
     setMode,
     tool,
     setTool,
-    face,
-    setFace,
-    stepN,
-    setStepN,
     nmPerVoxel,
     setNmPerVoxel,
     commit,
     commitPreview,
-    push,
-    move,
     pushOp,
     moveOp,
     faceOp,
     setMaterial,
-    probe: probeNow,
+    dragging,
     load,
     demo,
     renameMaterial,

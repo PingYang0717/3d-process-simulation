@@ -40,7 +40,7 @@ kbd { display: inline-block; padding: 0 5px; margin: 0 1px; border: 1px solid va
 .up { color: var(--c-up); } .dn { color: var(--c-dn); }
 
 /* 鍵盤焦點：原生按鈕與自訂控制項統一用主色外框（antd 元件自己有） */
-.group-head.toggle:focus-visible, .item:focus-visible, .resizer:focus-visible, .slice-img:focus-visible, .swatch-hit:focus-visible {
+.group-head.toggle:focus-visible, .item:focus-visible, .resizer:focus-visible, .swatch-hit:focus-visible {
   outline: 2px solid var(--c-primary); outline-offset: -2px;
 }
 
@@ -82,7 +82,7 @@ span.group-caret { display: inline-block; width: 24px; flex: none; }
 .swatch { display: inline-block; flex: none; border-radius: 3px; border: 1px solid rgba(0, 0, 0, .15); vertical-align: -2px; }
 .swatch.void { background: repeating-linear-gradient(45deg, #000 0 2px, #8c8c8c 2px 5px); }
 
-/* ---- 中間：Split 列、3D、切面 ---- */
+/* ---- 中間：3D ---- */
 .stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 .canvas-area { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 12px; padding: 12px; background: var(--c-bg); }
@@ -120,60 +120,6 @@ span.group-caret { display: inline-block; width: 24px; flex: none; }
 @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
 .mesh-busy { position: absolute; left: 96px; bottom: 16px; z-index: 3; padding: 3px 10px; background: rgba(255, 255, 255, .92); border-radius: var(--radius); font-size: 12px; color: var(--c-text-2); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); pointer-events: none; }
 
-/* 切面 */
-.slices { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; gap: 12px; }
-.slice-pane { flex: 1 1 180px; min-width: 180px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-.slice-pane .pane-head { min-height: 34px; height: 34px; flex-wrap: nowrap; overflow: hidden; }
-.slice-pane .pane-head > * { white-space: nowrap; }
-/* 空間不夠時先縮輸入框，放大鈕永遠留著 */
-.slice-pane .pane-head .slice-pos { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.slice-pos .ant-input-number-prefix { margin-inline-end: 2px; font-size: 11px; }
-.slice-pos .ant-btn { width: 24px; padding: 0; }
-.slice-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 10px;
-  background-color: var(--c-bg-sub); background-image: linear-gradient(var(--c-border-2) 1px, transparent 1px), linear-gradient(90deg, var(--c-border-2) 1px, transparent 1px); background-size: 24px 24px; }
-.slice-fit { flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-.slice-img { position: relative; max-width: 100%; max-height: 100%; cursor: crosshair; box-shadow: 0 0 0 1px rgba(0, 0, 0, .1); }
-/* 拖箭頭時的即時結果：和底圖同尺寸的另一張 canvas，疊在上面 */
-canvas.sedit-pv { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
-/* 小切面的放大鈕、小 3D 的還原鈕靠右 */
-.slice-pane .pane-head .slice-zoom, .pane-3d .pane-head .pane-expand { flex: none; margin-left: auto; color: var(--c-text-soft); }
-
-/* ---- 放大一張切面（plan v18 §3.2）：它變主畫面，3D 與另外兩張是小窗。DOM 不搬，WebGL 不重建 ---- */
-.canvas-area.enlarged { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1.7fr) minmax(0, 1fr); }
-.canvas-area.enlarged .slices { display: contents; }
-.canvas-area.enlarged .slice-pane { min-width: 0; }
-.canvas-area.enlarged .pane-3d { grid-row: 2; }
-.canvas-area.enlarged .slice-pane.big { grid-column: 1 / -1; grid-row: 1; }
-.canvas-area.enlarged .slice-pane:not(.big) { grid-row: 2; }
-@media (min-width: 1200px) {
-  .canvas-area.enlarged { grid-template-columns: minmax(0, 1fr) minmax(220px, 28%); grid-template-rows: repeat(3, minmax(0, 1fr)); }
-  .canvas-area.enlarged .slice-pane.big { grid-column: 1; grid-row: 1 / -1; }
-  .canvas-area.enlarged .pane-3d { grid-column: 2; grid-row: 1; }
-  .canvas-area.enlarged .slice-pane:not(.big) { grid-column: 2; grid-row: auto; }
-}
-/* 主切面的標題列放得下就一排，放不下換行 */
-.slice-pane.big .pane-head { height: auto; min-height: 40px; flex-wrap: wrap; overflow: visible; gap: 8px 10px; }
-.slice-pane.big .pane-head .tb-text { display: none; } .slice-pane.big .pane-head .tb .ant-btn-icon { margin-inline-end: 0 !important; }
-.slice-pane.big .slice-body { padding: 0; }
-.canvas-area.enlarged .slice-pane:not(.big) .slice-hint { display: none; }
-/* 窄螢幕：下排的小切面放不下 ‹ › 片數（滾輪仍可換片），只留標題和放大鈕 */
-@media (max-width: 1199px) { .canvas-area.enlarged .slice-pane:not(.big) .slice-pos { display: none; } }
-/* 3D 只剩一小格：提示、視角列、說明列收起，標題列只留「3D」和放回主畫面的按鈕 */
-.canvas-area.enlarged .pane-3d .pane-head { flex-wrap: nowrap; overflow: hidden; min-height: 34px; height: 34px; }
-.canvas-area.enlarged .pane-3d .legend, .canvas-area.enlarged .pane-3d .viewbar, .canvas-area.enlarged .pane-3d .pane-foot, .canvas-area.enlarged .pane-3d .pane-sub { display: none !important; }
-/* 可縮放的切面 */
-.sedit { position: relative; flex: 1; align-self: stretch; min-width: 0; min-height: 0; overflow: hidden; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
-.sedit-img { position: absolute; box-shadow: 0 0 0 1px rgba(0, 0, 0, .12); }
-.sedit-img > canvas:first-child { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
-.sedit-zoombar { position: absolute; right: 12px; bottom: 12px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 3px; background: rgba(255, 255, 255, .94); border: 1px solid var(--c-border-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); cursor: default; }
-.sedit-zoombar .ant-btn { padding-inline: 8px; font-size: 12px; color: var(--c-text-soft); }
-.sedit-zoom { min-width: 40px; padding: 0 6px; font-size: 12px; color: var(--c-text-3); font-variant-numeric: tabular-nums; text-align: right; }
-/* 放大一張切面：它佔上面整排，3D 與另兩張縮到下排（DOM 不動，WebGL 不重建） */
-/* 放大切面時 3D 只剩一小格：工具列與浮動列整個收起，只留標題 */
-
-/* 2D 編輯：主切面在左邊佔滿，3D 與另外兩張切面是右側小窗（DOM 不動，WebGL 不重建）；窄螢幕沿用上一排／下一排 */
-
-
 /* 並排比較 */
 .cmp-stat span { color: var(--c-text-3); font-size: 11px; } .cmp-stat b { font-size: 16px; } .cmp-stat small { color: var(--c-warn-text); }
 
@@ -185,14 +131,6 @@ canvas.sedit-pv { position: absolute; inset: 0; width: 100%; height: 100%; image
 .resizer.h:hover::after, .resizer.h:active::after, .resizer.h:focus-visible::after { background: var(--c-primary); }
 
 /* ---- 右欄：選取與調整、改動、Split ---- */
-.inspector { width: 350px; flex: none; background: var(--c-surface); border-left: 1px solid var(--c-border-2); display: flex; flex-direction: column; min-height: 0; }
-.insp-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--c-border-2); font-size: 12px; color: var(--c-text-2); }
-.insp-foot .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--c-ok); flex: none; }
-.insp-foot .dot.warn { background: var(--c-warn-dot); }
-.insp-sec { display: flex; flex-direction: column; gap: 10px; }
-.insp-sec h3 { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--c-text-3); letter-spacing: .4px; text-transform: uppercase; }
-.insp-sec-head { min-height: 20px; }
-.insp-sec .ant-space-compact .ant-select { min-width: 0; }
 /* 右欄操作卡片的手風琴（審查問題 1）：標題列一行，展開的那張才掛卡片 */
 .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; font-size: 12px; color: var(--c-text-2); }
 .field > span:first-child { font-size: 11.5px; color: var(--c-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -226,7 +164,7 @@ canvas.sedit-pv { position: absolute; inset: 0; width: 100%; height: 100%; image
 
 /* ---- 寬度 ---- */
 @media (max-width: 1599px) { .tb-text { display: none; } .pane-head .tb .ant-btn-icon { margin-inline-end: 0 !important; } }
-@media (max-width: 1499px) { .slice-hint { display: none; } .pane-sub { display: none !important; } }
+@media (max-width: 1499px) { .pane-sub { display: none !important; } }
 @media (max-width: 1199px) {
   .btn-text { display: none; } .topbar .ant-btn:has(.btn-text) { padding-inline: 8px; }
 }
@@ -243,84 +181,24 @@ canvas.sedit-pv { position: absolute; inset: 0; width: 100%; height: 100%; image
 .legend { position: absolute; left: 12px; top: 12px; z-index: 3; background: rgba(255, 255, 255, .92); border: 1px solid var(--c-border-2); border-radius: var(--radius-lg); padding: 6px 10px; font-size: 12px; line-height: 1.7; pointer-events: none; color: var(--c-text-2); }
 .legend b { color: var(--c-up); font-weight: 600; }
 .kcap { display: inline-block; margin-left: 4px; padding: 0 4px; font: 10px/16px inherit; color: var(--c-text-3); border: 1px solid var(--c-border-2); border-radius: 3px; background: var(--c-bg); vertical-align: 1px; }
-.inspector.simple { overflow: hidden; }
-.panel { flex: none; max-height: 52%; overflow: auto; padding-bottom: 14px; }
-.panel .sec-title { padding: 12px 16px 8px; font-weight: 600; font-size: 14px; }
-.panel .sec-title small { font-weight: 400; font-size: 13px; color: var(--c-text-2); }
-.panel .all-same { font-weight: 400; font-size: 12px; margin-left: 6px; white-space: nowrap; }
-.panel.off > :not(.sec-title):not(.empty) { opacity: .3; pointer-events: none; }
-.panel .empty { margin: 0 16px 8px; padding: 10px 12px; border-radius: var(--radius); background: var(--c-primary-bg); color: var(--c-primary); font-size: 13px; }
-.panel .tools { display: flex; margin: 0 16px; padding: 2px; background: #f0f1f3; border-radius: var(--radius-lg); }
-.panel .tools button { flex: 1; height: 34px; border: 0; background: none; border-radius: var(--radius); font: inherit; cursor: pointer; color: var(--c-text); }
-.panel .tools button.on { background: var(--c-surface); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); font-weight: 600; color: var(--c-primary); }
-.panel .row { margin: 14px 16px 0; }
-.panel .lbl { color: var(--c-text-2); font-size: 12px; margin-bottom: 4px; }
-.panel .faces { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
-.panel .faces button, .panel .dpad button { height: 42px; line-height: 1.25; border: 1px solid var(--c-border); border-radius: var(--radius); background: var(--c-surface); font: inherit; cursor: pointer; color: var(--c-text); }
-.panel .faces button .kcap, .panel .dpad button .kcap { display: block; margin: 1px auto 0; width: fit-content; border: 0; background: none; padding: 0; }
-.panel .faces button.on { border-color: var(--c-up); background: #fff3e6; color: var(--c-up); font-weight: 600; }
-.panel .dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-.panel .dpad button:hover:not(:disabled) { border-color: var(--c-up); color: var(--c-up); background: #fff3e6; }
-.panel button:disabled { cursor: not-allowed; opacity: .45; }
-.panel .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.panel .two .ant-btn { height: 48px; font-weight: 600; white-space: nowrap; }
-.panel .two .kcap { color: inherit; opacity: .75; background: none; border-color: currentColor; }
-.panel .step { display: flex; align-items: center; gap: 6px; color: var(--c-text-2); font-size: 12px; }
-.panel .who { margin-top: 6px; font-size: 12px; color: var(--c-text-2); min-height: 18px; }
-.panel .mats button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 5px 8px; border-radius: var(--radius); text-align: left; font: inherit; cursor: pointer; color: var(--c-text); }
-.panel .mats button:hover:not(:disabled) { background: rgba(0, 0, 0, .04); }
-.panel .mats button.on::after { content: "✓ 目前"; margin-left: auto; color: var(--c-primary); font-size: 12px; }
-.changes { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--c-border-2); }
-.ch-head { flex: none; display: flex; align-items: baseline; gap: 8px; padding: 10px 16px 6px; }
-.ch-head b { font-size: 14px; font-weight: 600; white-space: nowrap; }
-.ch-head small { color: var(--c-text-2); font-size: 12px; }
-.ch-head a { font-size: 12px; white-space: nowrap; }
-.ch-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; }
-.ch-empty { padding: 4px 8px; color: var(--c-text-2); font-size: 12px; }
-.ch { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: none; text-align: left; padding: 5px 8px; border-radius: var(--radius); font: inherit; font-size: 12px; color: var(--c-text); cursor: pointer; }
-.ch:hover { background: rgba(0, 0, 0, .04); }
-.ch.on { background: var(--c-primary-bg); }
-.ch.gone { cursor: default; color: var(--c-text-2); }
-.ch .swatch, .ch > :first-child { flex: none; align-self: center; }
-.ch .tx { flex: 1; min-width: 0; }
-.ch .sub { color: var(--c-text-2); }
-.ch small { flex: none; color: var(--c-text-2); }
-.inspector.simple .insp-foot { flex: none; align-items: flex-start; padding: 10px 16px; }
-.inspector.simple .insp-foot .dot { margin-top: 5px; }
-.inspector.simple .insp-foot .foot-msg { color: var(--c-text); line-height: 1.5; }
 .group-head.toggle { cursor: pointer; }
 .group-head.toggle:hover { background: rgba(0, 0, 0, .04); }
 .group-head.toggle .group-name { cursor: pointer; flex: 1; }
 .group-eye { display: inline-flex; color: var(--c-text-2); padding: 0 4px; }
-.sider, .inspector { position: relative; }
-.sider > .fold, .inspector > .fold { position: absolute; top: 9px; right: 6px; z-index: 2; color: var(--c-text-3); }
+.sider { position: relative; }
+.sider > .fold { position: absolute; top: 9px; right: 6px; z-index: 2; color: var(--c-text-3); }
 .sider.can-fold .sider-head { padding-right: 36px; }
-.inspector > .fold ~ .panel .sec-title { padding-right: 40px; }
 .rail { flex: none; width: 36px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; border: 0; background: var(--c-surface); color: var(--c-text-2); cursor: pointer; font: inherit; font-size: 12px; }
-.rail.left { border-right: 1px solid var(--c-border-2); } .rail.right { border-left: 1px solid var(--c-border-2); }
+.rail.left { border-right: 1px solid var(--c-border-2); }
 .rail:hover, .rail:focus-visible { background: var(--c-primary-bg); color: var(--c-primary); }
 .rail span { writing-mode: vertical-rl; letter-spacing: 2px; white-space: nowrap; }
-.slices-bar { flex: none; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border: 0; background: var(--c-surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); cursor: pointer; font: inherit; font-size: 12px; color: var(--c-text); text-align: left; min-width: 0; }
-.slices-bar:hover, .slices-bar:focus-visible { color: var(--c-primary); }
-.slices-bar small { color: var(--c-text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slices-bar .chev { font-size: 10px; color: var(--c-text-3); transition: transform .15s; }
-.slices-bar.open .chev { transform: rotate(90deg); }
 
 /* v21／v22：固定（右鍵選單、右欄「固定的結構」、這一步會帶動誰） */
-.panel.locked > :not(.sec-title):not(.lockbar):not(.empty) { display: none; }
 .lockbar { margin: 4px 16px 12px; padding: 14px; border-radius: var(--radius-lg); background: #f8fafc; border: 1px solid var(--c-border); }
 .lockbar .ttl { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: #334155; }
 .lockbar p { margin: 6px 0 12px; font-size: 12px; color: var(--c-text-2); line-height: 1.6; }
 .lockbar.mini { padding: 8px 10px; display: flex; align-items: center; gap: 8px; }
 .lockbar.mini p { margin: 0; flex: 1; }
-.panel .who .ln { margin-top: 4px; }
-.panel .who .ln.warn { color: #c2410c; }
-.panel .who a { color: var(--c-primary); cursor: pointer; white-space: nowrap; }
-.aff { display: flex; align-items: center; gap: 6px; padding: 2px 0; color: var(--c-text-soft, var(--c-text)); }
-.aff .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip { flex: none; padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 18px; background: #f0f1f3; color: var(--c-text-2); white-space: nowrap; }
-.chip.follow { background: var(--c-primary-bg); color: var(--c-primary); }
-.chip.lock { background: #e2e8f0; color: #334155; }
 .lk { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; background: none; border-radius: 4px; color: #b3b8c0; cursor: pointer; }
 .lk:hover { background: rgba(0, 0, 0, .08); color: var(--c-text); }
 .lk.on { color: #334155; }
@@ -373,4 +251,3 @@ canvas.sedit-pv { position: absolute; inset: 0; width: 100%; height: 100%; image
 .ctx button:disabled { cursor: default; }
 .ctx button:disabled:not(.cur) { opacity: .45; }
 .ctx button:disabled:hover { background: none; }
-.panel .hint { margin: 12px 16px 0; font-size: 12px; color: var(--c-text-2); }

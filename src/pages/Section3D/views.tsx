@@ -2,6 +2,7 @@
 // 網格的頂點是核心座標：整組掛在「負的視窗起點」下面，所以前端座標＝世界座標（y 翻轉）。
 import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import {
+  Box3,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
@@ -20,6 +21,7 @@ import {
   LinearSRGBColorSpace,
   MOUSE,
   Mesh,
+  Plane,
   MeshBasicMaterial,
   MeshLambertMaterial,
   NearestFilter,
@@ -44,6 +46,7 @@ import type { Op } from './editor';
 import { faceName } from './stepWords';
 import { type FaceHandle, type Handle3D, HANDLE_PX, faceDragWords, faceHandles, faceSteps, facesCamera, pickHandle } from './handles3d';
 import { progressWords, useProgress } from '../../ui/useProgress';
+import { type LiveValue, useLive } from '../../ui/liveValue';
 
 /** 選取層沿法線外推的量：固定值，相機再遠也不會和主網格共面閃爍。 */
 /** 選取的藍色（原本放在切面的 drawSlice.ts）。 */
@@ -178,6 +181,21 @@ const AXIS_RGB: Record<Axis, string> = { x: '#e5484d', y: '#30a46c', z: '#3e63dd
 /** 描邊（EdgesGeometry）的 quad 數上限：超過就不描。 */
 const EDGE_QUADS_MAX = 60000;
 
+/**
+ * 拖拉中的示意（plan v26 W1）：主執行緒自己畫，不送任何請求。kind／dir／n 同 Op（推拉的 n 有正負、平移的 n 為正）；
+ * exact＝擁有者這一格的精確結果已經在預覽圖層上（示意收起來，改顯示預覽圖層）。
+ */
+export interface Ghost {
+  kind: 'push' | 'translate';
+  dir: Vec3;
+  n: number;
+  exact: boolean;
+  /** 精確結果已經算好，但範圍太大沒有送網格（示意留著）。 */
+  big?: boolean;
+}
+/** 示意網格的總數上限（外推每一格一份）。 */
+const GHOST_MAX = 256;
+
 type LayerId = MeshesEvent['layer'];
 interface Layer {
   group: Group;
@@ -201,6 +219,9 @@ interface Ctx {
   mainSolid: { value: number };
   selSolid: { value: number };
   shared: Shared;
+  /** 示意（plan v26 W1）：共用選取圖層的幾何，移除時不 dispose。 */
+  ghost: { group: Group; material: MeshLambertMaterial; clip: Plane; hidePreview: boolean };
+  applyShadow: () => void;
 }
 
 interface CamAnim {
@@ -234,6 +255,7 @@ export function View3D({
   onContext,
   onCommit,
   onPreview,
+  ghost,
   onPick,
   onHover,
   floatRef,
@@ -262,6 +284,8 @@ export function View3D({
   onCommit?: (op: Op) => void;
   /** 拖拉中每改一格要一次預覽；null＝收掉。 */
   onPreview: (op: Op | null) => void;
+  /** 拖拉中的示意（plan v26 W1）。 */
+  ghost: LiveValue<Ghost | null>;
   onPick: (key: string | null, cell: Vec3 | null, mode: SelectMode) => void;
   onContext?: (key: string, x: number, y: number) => void;
   onHover: (text: string | null) => void;
@@ -581,17 +605,27 @@ export function View3D({
     const handleGroup = new Group();
     scene.add(handleGroup);
     handleGroupRef.current = handleGroup;
-    const c: Ctx = { renderer, scene, camera, controls, voxel, core, layers, edges, selBox, hoverBox, mainSolid, selSolid, shared };
-    ctxRef.current = c;
-
-    // ---- 網格塊：擁有者的 meshes 事件直接掛上場景 ----
-    const n = () => client.state?.chunkSize ?? 32;
-    /** 預覽層有的網格塊：主層、選取層同一塊藏起來。 */
+    // 示意：選取圖層的著色方式、半透明、不寫深度
+    const ghostGroup = new Group();
+    ghostGroup.renderOrder = 3;
+    ghostGroup.visible = false;
+    core.add(ghostGroup);
+    const ghostMat = chunkMaterial(shared, { solid: { value: 1 }, tint, inflate: INFLATE });
+    ghostMat.transparent = true;
+    ghostMat.opacity = 0.45;
+    ghostMat.depthWrite = false;
+    const ghost: Ctx['ghost'] = { group: ghostGroup, material: ghostMat, clip: new Plane(), hidePreview: false };
+    const noParts = new Map<number, unknown>();
+    /** 預覽層有的網格塊：主層、選取層同一塊藏起來（示意顯示中＝當作沒有預覽）。 */
     const applyShadow = () => {
-      const pv = layers.preview.parts;
+      const pv = ghost.hidePreview ? noParts : layers.preview.parts;
+      layers.preview.group.visible = !ghost.hidePreview;
       for (const l of [layers.main, layers.selection]) for (const [k, m] of l.parts) m.visible = !pv.has(k);
       for (const [k, e] of edges.parts) e.visible = !pv.has(k);
     };
+    const c: Ctx = { renderer, scene, camera, controls, voxel, core, layers, edges, selBox, hoverBox, mainSolid, selSolid, shared, ghost, applyShadow };
+    ctxRef.current = c;
+    const n = () => client.state?.chunkSize ?? 32;
     const dropEdge = (k: number) => {
       const e = edges.parts.get(k);
       if (!e) return;
@@ -824,6 +858,7 @@ export function View3D({
       });
       for (const l of Object.values(layers)) l.material.dispose();
       edges.material.dispose();
+      ghostMat.dispose();
       shared.palette.value.dispose();
       renderer.dispose();
       host.removeChild(renderer.domElement);
@@ -885,6 +920,77 @@ export function View3D({
     c.edges.group.visible = mode !== 'orig';
     kick();
   }, [dimOthers, mode]);
+
+  // ---- 拖拉中的示意（plan v26 W1）：平移＝選取網格移 n 格；外推＝1..n 格各一份；內縮＝裁切平面把選取圖層切掉 |n| 格 ----
+  const g = useLive(ghost);
+  useEffect(() => {
+    const c = ctxRef.current;
+    if (!c) return;
+    const G = c.ghost;
+    for (const m of [...G.group.children]) G.group.remove(m);
+    const sm = c.layers.selection.material;
+    const em = c.edges.material;
+    const setClip = (on: boolean) => {
+      const want = on ? [G.clip] : [];
+      if ((sm.clippingPlanes?.length ?? 0) === want.length && (em.clippingPlanes?.length ?? 0) === want.length) return;
+      sm.clippingPlanes = want;
+      em.clippingPlanes = want;
+      sm.needsUpdate = true;
+      em.needsUpdate = true;
+    };
+    const show = !!g && !g.exact && g.n !== 0;
+    G.hidePreview = show;
+    G.group.visible = show;
+    if (!show || !g) {
+      setClip(false);
+    } else if (g.kind === 'push' && g.n < 0) {
+      // 內縮：切口那一面往內 |n| 格以外的部分不畫（外框是前端座標，掛在 voxel 下；裁切平面要世界座標）
+      const b = bboxRef.current;
+      const a = axisOf(g.dir);
+      const sgn = g.dir[a] > 0 ? 1 : -1;
+      const k = -g.n;
+      if (b) {
+        const lo = [b.x0, b.y0, b.z0][a];
+        const hi = [b.x1, b.y1, b.z1][a] + 1;
+        const nrm = new Vector3();
+        nrm.setComponent(a, -sgn);
+        G.clip.set(nrm, sgn > 0 ? hi - k : -(lo + k));
+        c.voxel.updateMatrixWorld();
+        G.clip.applyMatrix4(c.voxel.matrixWorld);
+        setClip(true);
+      }
+    } else {
+      setClip(false);
+      const parts = [...c.layers.selection.parts.values()];
+      let ks: number[];
+      if (g.kind === 'translate') ks = [g.n];
+      else {
+        const per = Math.max(1, Math.floor(GHOST_MAX / Math.max(1, parts.length)));
+        if (g.n <= per) ks = Array.from({ length: g.n }, (_, i) => i + 1);
+        else ks = [...new Set(Array.from({ length: per }, (_, i) => Math.round(((i + 1) * g.n) / per)))];
+      }
+      for (const k of ks)
+        for (const p of parts) {
+          const m = new Mesh(p.geometry, G.material);
+          m.position.set(p.position.x + g.dir[0] * k, p.position.y + g.dir[1] * k, p.position.z + g.dir[2] * k);
+          m.renderOrder = 3;
+          m.matrixAutoUpdate = false;
+          m.updateMatrix();
+          G.group.add(m);
+        }
+    }
+    c.applyShadow();
+    kick();
+    if (import.meta.env.DEV) {
+      // 對照用：示意與選取圖層的外框（世界座標）；平移 n 格的示意要和提交後的選取重合
+      const box = (o: Group) => {
+        const b = new Box3().setFromObject(o);
+        return b.isEmpty() ? null : { min: b.min.toArray(), max: b.max.toArray() };
+      };
+      (window as unknown as { __ghost?: unknown }).__ghost = () => ({ ghost: G.group.visible ? box(G.group) : null, n: G.group.children.length, sel: box(c.layers.selection.group), clip: sm.clippingPlanes?.length ?? 0, previewHidden: !c.layers.preview.group.visible });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g]);
 
   // ---- 選取外框 ----
   useEffect(() => {
@@ -1298,6 +1404,7 @@ export function View3D({
       {dragTip ? (
         <div className="drag-tip" style={{ left: dragTip.x, top: dragTip.y }}>
           {dragTip.text}
+          {g && !g.exact && !g.big && g.n !== 0 ? ' · 示意，停一下顯示精確結果' : ''}
         </div>
       ) : hoverTag ? (
         <div className="hover-tag" style={{ left: hoverTag.x, top: hoverTag.y }}>

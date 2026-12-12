@@ -256,11 +256,25 @@ export class VoxelClient {
     return this.call('probe', q);
   }
 
+  /** 正在飛的 previewTo（abortTo 用）。 */
+  private pvFly: number | null = null;
   preview = {
     start: (q: { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 }) => this.call('previewStart', q),
-    to: async (n: number): Promise<PreviewReply> => {
-      const r = await this.call<PreviewReply>('previewTo', { n, seq: ++this.previewSeq });
-      return { ...r, stop: this.blockOut(r.stop), box: this.boxOut(r.box) };
+    to: (n: number): Promise<PreviewReply> => {
+      const p = this.call<PreviewReply>('previewTo', { n, seq: ++this.previewSeq });
+      this.pvFly = p.id;
+      return p
+        .then((r) => ({ ...r, stop: this.blockOut(r.stop), box: this.boxOut(r.box) }))
+        .finally(() => {
+          if (this.pvFly === p.id) this.pvFly = null;
+        });
+    },
+    /**
+     * 取消正在算的 previewTo（plan v26 W1）：擁有者在讓出點停下，工作階段退回上一個做完的格數、仍然有效。
+     * 被取消的那一個回 cancelled。
+     */
+    abortTo: () => {
+      if (this.pvFly !== null) this.cancelCall(this.pvFly);
     },
     cancel: () => void this.call('previewCancel'),
   };

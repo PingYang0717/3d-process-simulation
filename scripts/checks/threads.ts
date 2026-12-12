@@ -325,6 +325,30 @@ async function yieldingChecks() {
     const same = JSON.stringify(got.box) === JSON.stringify(want.box) && eqBytes(got.data, want.data) && JSON.stringify(got.comps) === JSON.stringify(want.comps);
     if (ok(n < 400 && err === 'cancelled' && back.done === 1 && same, `預覽取消：${n.toFixed(0)} ms 後回覆 ${err || '完成'}、拖回 ${back.done}、提交後${same ? '相同' : '不同'}`)) pass(`預覽：拖到 6 做到一半取消（${n.toFixed(0)} ms 回覆）後回到第 1 格，提交的結果＝直接做 1 格`);
   }
+  // 4. plan v26 W1：拖到 8 算到一半用 abortTo 取消 → 工作階段仍有效；接著 to(3) 往前算、提交＝直接做 3 格
+  {
+    await p.c.undo();
+    await p.c.idle();
+    await p.c.apply({ kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 3 });
+    await p.c.idle();
+    const want = await dump(p);
+    await p.c.undo();
+    await p.c.idle();
+    await p.c.preview.start({ keys: [fin], kind: 'translate', dir: [1, 0, 0] });
+    await p.c.preview.to(1);
+    const req = p.c.preview.to(8);
+    setTimeout(() => p.c.preview.abortTo(), 150);
+    const err = await req.then(
+      (r) => `完成 ${r.done}`,
+      (e: Error) => e.message,
+    );
+    const fwd = await p.c.preview.to(3);
+    await p.c.apply({ fromPreview: true });
+    await p.c.idle();
+    const got = await dump(p);
+    const same = JSON.stringify(got.box) === JSON.stringify(want.box) && eqBytes(got.data, want.data) && JSON.stringify(got.comps) === JSON.stringify(want.comps);
+    if (ok(err === 'cancelled' && fwd.done === 3 && same, `abortTo：回覆 ${err}、接著到 3 格 done ${fwd.done}、提交後${same ? '相同' : '不同'}`)) pass('預覽：拖到 8 算到一半 abortTo 取消，工作階段仍有效；接著往前到 3 格，提交的結果＝直接做 3 格');
+  }
   p.c.dispose();
 }
 

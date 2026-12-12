@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+// 3D 與小切面（plan v24 W6、W7）：網格、切面、拾取都在擁有者 Worker 裡；這裡只把收到的網格塊掛上場景、把滑鼠換成請求。
+// 網格的頂點是核心座標：整組掛在「負的視窗起點」下面，所以前端座標＝世界座標（y 翻轉）。
+import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { useEvent } from '../../ui/useEvent';
 import {
   BoxGeometry,
@@ -7,70 +9,53 @@ import {
   CanvasTexture,
   Color,
   ColorManagement,
+  DataTexture,
   DirectionalLight,
-  HemisphereLight,
-  LinearSRGBColorSpace,
   DoubleSide,
   EdgesGeometry,
+  Group,
+  HemisphereLight,
   LineBasicMaterial,
   LineDashedMaterial,
-  LineLoop,
   LineSegments,
+  LinearSRGBColorSpace,
   MOUSE,
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
+  NearestFilter,
   PerspectiveCamera,
+  RGBAFormat,
   Raycaster,
   Scene,
+  Sphere,
+  Sprite,
+  SpriteMaterial,
   Vector2,
   Vector3,
   WebGLRenderer,
+  ArrowHelper,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { acceleratedRaycast } from 'three-mesh-bvh';
-import { Group, type Intersection, type Material as ThreeMaterial } from 'three';
-import { beginPickEvent, bvhStats, lazyRaycast, pickAlong, pickOrdered, scheduleIdleBVH } from './pick';
-import type { ChunkItem } from '../../volume/worker';
-import {
-  type Axis,
-  type BBox,
-  type Material,
-  type MeshData,
-  type Vec3,
-  type Volume,
-  DIFF_BIT,
-  hexToRgb,
-  voxelFromHit,
-  PAD,
-} from '../../volume/volume';
-import { call, sidOf } from '../../volume/client';
-import type { EditState, Op } from '../../volume/ops';
-import type { Preview } from '../../volume/preview';
-import { HOLE_EPS, previewMesh } from '../../volume/previewMesh';
-import { hiddenTable, palette } from './tables';
-import { SEL_RGB, drawSlice } from './drawSlice';
-import { SlicePreviewLayer } from './SlicePreviewLayer';
+import type { ClientState, MeshesEvent, VoxelClient } from '../../core/client';
+import type { ChunkMesh } from '../../core/mesh/greedy';
+import { type Axis, type BBox, type Comp, type Dims, type Material, type Vec3, hexToRgb } from './model';
+import { SEL_RGB, drawSlice, sliceSize } from './drawSlice';
 import { SliceOverlay } from './SliceOverlay';
 import { type SelectMode, selectModeOf } from './editor';
+import type { Op } from './editor';
 import { faceName } from './stepWords';
-import { Sprite, SpriteMaterial } from 'three';
 import { type FaceHandle, type Handle3D, HANDLE_PX, faceDragWords, faceHandles, faceSteps, facesCamera, pickHandle } from './handles3d';
-import { ArrowHelper } from 'three';
 import { progressWords, useProgress } from '../../ui/useProgress';
-
-import type { Scope } from '../../volume/scope';
+import type { SliceData } from '../../core/client';
 
 /** 選取層沿法線外推的量：固定值，相機再遠也不會和主網格共面閃爍。 */
 const INFLATE = 0.03;
-/** 筆刷圈、法線箭頭、拖拉預覽共用的顏色（和十字的淡橘區分）。 */
+/** 改到的外框、拖拉預覽共用的顏色。 */
 const BRUSH_COLOR = 0xfa541c;
-/** 把手：面把手照軸上色（和左下角 gizmo 一樣：x 紅、y 綠、z 藍），角把手紫，滑過／拖拉中亮黃（審查問題 3）。 */
-const CORNER_COLOR = 0x722ed1;
 const HANDLE_HOT = 0xfaad14;
 /** plan v17 §5.2：箭頭一律橘色，旁邊標「上下左右前後」。 */
 const HANDLE_ORANGE = 0xfa8c16;
-const handleColor = (_d: Vec3) => HANDLE_ORANGE;
 /** 箭頭旁的字（CanvasTexture 的 Sprite，固定螢幕大小）。 */
 function labelSprite(text: string) {
   const cv = document.createElement('canvas');
@@ -92,15 +77,14 @@ function labelSprite(text: string) {
   sp.renderOrder = 9;
   return sp;
 }
-/** 按下後要先拖過這麼多像素才算拖拉，否則一律當點選（避免手抖就改到體素）。 */
+/** 按下後要先拖過這麼多像素才算拖拉，否則一律當點選。 */
 const DRAG_DEAD_ZONE = 8;
 /** 同一個位置再點一次（時間、距離內）＝沿射線選下一個結構。 */
 const RECLICK_MS = 1500;
 const RECLICK_PX = 6;
 /**
- * 光照（plan v12 §5.1）：改後＝材質原色。頂點色是調色盤的 sRGB 值，直接輸出（不做色彩管理、不做 sRGB 編碼），
- * 所以畫面上的顏色＝調色盤 × 光照係數 k；k 最高 0.62＋0.30 ≤ 1.0（最亮的面也不超過調色盤色、不飽和），
- * 均勻縮放不改色相與飽和度。three 的 Lambert BRDF 除以 π，所以強度乘 π。
+ * 光照（plan v12 §5.1）：畫面上的顏色＝調色盤 × 光照係數 k；k 最高 0.62＋0.30 ≤ 1.0。
+ * three 的 Lambert BRDF 除以 π，所以強度乘 π。
  */
 ColorManagement.enabled = false;
 export const LIGHT = { sky: 0.62, ground: 0.5, key: 0.3 } as const;
@@ -113,12 +97,95 @@ export interface View3DHandle {
   setView: (preset: ViewPreset) => void;
   /** 選取框閃兩下：剛套用了一步。 */
   flash: () => void;
-  /** 對準這個體素（有動畫，距離不變）。 */
+  /** 對準這一格（有動畫，距離不變）。 */
   lookAt: (p: Vec3) => void;
-  /** 對準一個外框（「對準差異」：split 的 diff 外框，plan v12 §5.4）。 */
   focusBox: (b: BBox) => void;
-  /** 改後模式套用一步：在改到的外框畫橘色虛線，1.5 秒淡出（plan v12 §5.1 D1；不碰網格）。 */
+  /** 套用一步：在改到的外框畫橘色虛線，1.5 秒淡出。 */
   stepBox: (b: BBox) => void;
+}
+
+/**
+ * 畫質（plan v24 W8）：靜止時 pixelRatio 1.5（裝置 dpr 較小就用 dpr）、互動中 1.0。
+ * 自動降級：連續 5 幀超過 33 ms → 1.5 → 1.25 → 1 → 關抗鋸齒（換 renderer 太重，改成關掉後處理：這裡只把 pixelRatio 降到 0.75）；
+ * 停下來 1 秒後回到上一個設定的上限。
+ */
+export const PIXEL_RATIO = { standard: 1.5, interact: 1 } as const;
+const DEGRADE = [1.5, 1.25, 1, 0.75];
+const SLOW_FRAME_MS = 33;
+const SLOW_FRAMES = 5;
+const RESTORE_MS = 1000;
+export const idlePixelRatio = (dpr = window.devicePixelRatio || 1) => Math.min(PIXEL_RATIO.standard, dpr);
+
+/** 法線編號 0..5 的方向（和 core/mesh/greedy 的 NORMALS 一致）。 */
+const NORMAL_GLSL = 'const vec3 NRM[6] = vec3[6](vec3(1.,0.,0.), vec3(-1.,0.,0.), vec3(0.,1.,0.), vec3(0.,-1.,0.), vec3(0.,0.,1.), vec3(0.,0.,-1.));';
+
+interface Shared {
+  palette: { value: DataTexture };
+}
+/**
+ * 網格塊的材質：頂點只有位置（Int16）與 [材質, 法線編號, 旗標, 0]（Uint8）；法線查表、顏色查 256×1 的調色盤貼圖。
+ * solid＝1 用材質色；0 用 tint（選取層的半透明藍）。inflate＝沿法線外推（選取層）。
+ */
+function chunkMaterial(shared: Shared, o: { inflate?: number; solid: { value: number }; tint?: Vec3 }) {
+  const m = new MeshLambertMaterial({ side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  const tint = o.tint ?? [1, 1, 1];
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.palTex = shared.palette;
+    shader.uniforms.solid = o.solid;
+    shader.uniforms.tint = { value: new Vector3(...tint) };
+    shader.uniforms.inflate = { value: o.inflate ?? 0 };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute vec4 attrs;\nvarying float vMat;\nuniform float inflate;\n${NORMAL_GLSL}`)
+      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = NRM[int(attrs.y + 0.5)];')
+      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position) + objectNormal * inflate;\nvMat = attrs.x;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vMat;\nuniform sampler2D palTex;\nuniform float solid;\nuniform vec3 tint;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 pc = texture2D(palTex, vec2((floor(vMat + 0.5) + 0.5) / 256.0, 0.5)).rgb;\ndiffuseColor.rgb = mix(tint, pc, solid);');
+  };
+  m.customProgramCacheKey = () => `chunk${o.inflate ? 'i' : ''}`;
+  return m;
+}
+
+/** 調色盤貼圖（256×1，RGBA）。 */
+function paletteTexture(materials: Material[], tex?: DataTexture) {
+  const data = tex ? (tex.image.data as unknown as Uint8Array) : new Uint8Array(256 * 4);
+  data.fill(0);
+  for (let i = 0; i < 256; i++) {
+    data[i * 4] = 255;
+    data[i * 4 + 2] = 255;
+    data[i * 4 + 3] = 255;
+  }
+  for (const m of materials) {
+    const [r, g, b] = hexToRgb(m.color);
+    data.set([r, g, b, 255], m.id * 4);
+  }
+  const t = tex ?? new DataTexture(data, 256, 1, RGBAFormat);
+  t.magFilter = t.minFilter = NearestFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
+const toGeometry = (m: ChunkMesh, n: number) => {
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(m.positions, 3));
+  g.setAttribute('attrs', new BufferAttribute(m.attrs, 4));
+  g.setIndex(new BufferAttribute(m.indices, 1));
+  // 包圍球直接用網格塊的大小（不必掃頂點）
+  g.boundingSphere = new Sphere(new Vector3(n / 2, n / 2, n / 2), (n * Math.sqrt(3)) / 2 + 1);
+  return g;
+};
+const boxEdges = (b: BBox) => new EdgesGeometry(new BoxGeometry(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1));
+const axisOf = (d: Vec3) => (d[0] ? 0 : d[1] ? 1 : 2);
+const AXIS_RGB: Record<Axis, string> = { x: '#e5484d', y: '#30a46c', z: '#3e63dd' };
+/** 描邊（EdgesGeometry）的 quad 數上限：超過就不描。 */
+const EDGE_QUADS_MAX = 60000;
+
+type LayerId = MeshesEvent['layer'];
+interface Layer {
+  group: Group;
+  parts: Map<number, Mesh<BufferGeometry, MeshLambertMaterial>>;
+  material: MeshLambertMaterial;
+  final: boolean;
 }
 
 interface Ctx {
@@ -126,32 +193,19 @@ interface Ctx {
   scene: Scene;
   camera: PerspectiveCamera;
   controls: OrbitControls;
-  /** 主網格的材質與座標轉換（幾何是空的）；真正畫的是 parts（每個 chunk 一個 Mesh，§8.4）。 */
-  mesh: Mesh<BufferGeometry, MeshLambertMaterial>;
-  parts: Map<number, Mesh<BufferGeometry, MeshLambertMaterial>>;
-  partGroup: Group;
-  /** 目前畫的是哪個版本、哪種畫法（下一次只要改到的 chunk）。 */
-  shown: { sid: number; key: string } | null;
-  /**
-   * 主網格的 chunk 快取（plan v9 §4.6）：`${sid}|${畫法}` → chunk 網格，最近用的 PARTS_CACHE 組。
-   * 增量更新時沒動到的 chunk 的 Mesh 在多組之間共用；釋放前確認沒有任何一組或目前畫的還在用（disposeOrphans）。
-   */
-  partsCache: Map<string, Map<number, Mesh<BufferGeometry, MeshLambertMaterial>>>;
-  /** 釘住不擠出的那一組（原始的網格）。 */
-  pinned?: string;
-  /** 選取層：和主網格同一套 chunk（§4.6）。 */
-  selFill: Layer<Mesh>;
-  /** 選取的輪廓線（plan v17 §5.2：貼著形狀的藍線；選取層外推過，被擋住的邊不畫）。 */
-  selEdges: Layer<LineSegments>;
+  /** 前端座標的根（y 翻轉）；core 在它底下、位置＝負的視窗起點。 */
+  voxel: Group;
+  core: Group;
+  layers: Record<LayerId, Layer>;
+  edges: { group: Group; parts: Map<number, LineSegments>; material: LineBasicMaterial };
   selBox: LineSegments<BufferGeometry, LineBasicMaterial>;
   hoverBox: LineSegments<BufferGeometry, LineBasicMaterial>;
-  /** 即時預覽：裁切範圍重算的網格；主網格在同一個範圍裡的片段由 shader 挖掉（hole）。 */
-  previewMesh: Mesh<BufferGeometry, MeshLambertMaterial>;
-  hole: { min: { value: Vector3 }; max: { value: Vector3 } };
   cross: LineSegments;
+  mainSolid: { value: number };
+  selSolid: { value: number };
+  shared: Shared;
 }
 
-/** 鏡頭移動：300ms 緩動到目標位置（減少動態偏好時直接跳）。 */
 interface CamAnim {
   p0: Vector3;
   p1: Vector3;
@@ -161,173 +215,17 @@ interface CamAnim {
   ms: number;
 }
 
-const toGeometry = (m: MeshData) => {
-  const g = new BufferGeometry();
-  g.setAttribute('position', new BufferAttribute(m.positions, 3));
-  g.setAttribute('normal', new BufferAttribute(m.normals, 3));
-  g.setAttribute('color', new BufferAttribute(m.colors, 3));
-  g.computeBoundingSphere();
-  return g;
-};
-const boxEdges = (b: BBox) => new EdgesGeometry(new BoxGeometry(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1));
-const axisOf = (d: Vec3) => (d[0] ? 0 : d[1] ? 1 : 2);
-const AXIS_RGB: Record<Axis, string> = { x: '#e5484d', y: '#30a46c', z: '#3e63dd' };
-/** 挖洞的邊界多留一點點，剛好落在範圍邊界平面上的面也挖掉（預覽網格會重畫它們）。 */
-
 /**
- * 主網格與選取層的材質：加一個 uniform 盒子，落在盒子裡的片段 discard。
- * 即時預覽把裁切範圍挖空、再疊上重算的小網格，不必等 Worker 重算整個網格。
- */
-const withHole = <M extends MeshLambertMaterial>(m: M, hole: Ctx['hole']) => {
-  m.onBeforeCompile = (shader) => {
-    shader.uniforms.holeMin = hole.min;
-    shader.uniforms.holeMax = hole.max;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHolePos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHolePos = position;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHolePos;\nuniform vec3 holeMin;\nuniform vec3 holeMax;')
-      .replace(
-        '#include <clipping_planes_fragment>',
-        '#include <clipping_planes_fragment>\nif (all(greaterThan(vHolePos, holeMin)) && all(lessThan(vHolePos, holeMax))) discard;',
-      );
-  };
-  m.customProgramCacheKey = () => 'hole';
-  return m;
-};
-
-/** 一層 chunk 網格（選取層、空洞層、紅邊）：group 在體素座標裡，parts 是 chunk 編號 → 物件。 */
-interface Layer<T extends Mesh | LineSegments> {
-  group: Group;
-  parts: Map<number, T>;
-  shown: { sid: number; key: string } | null;
-  material: ThreeMaterial;
-  order: number;
-}
-/** 描邊（EdgesGeometry，O(n log n)）的 quad 數上限：超過就不描（差異模式紅邊、空洞紅邊）。 */
-const EDGE_QUADS_MAX = 60000;
-/** 主網格快取幾組（切 B、切 split、復原時不必再跟 Worker 要）。 */
-const PARTS_CACHE = 3;
-
-/**
- * 畫質（plan v15 B6）：antialias 開著（MSAA 4）時每 CSS px 的 sample 數 = pixelRatio² × 4，dpr 2 就是 16。
- * 靜止時 1.5（9 sample，和 2 的差異肉眼難辨）、互動中（轉視角、拖把手、拖筆刷）1.0（4 sample）；「高」＝2。
- * 設定抽屜存在 localStorage `se3d.v1.quality`（usePersisted('quality')，JSON 字串 "high"｜"standard"）；掛載時讀一次，
- * 之後設定改了由 SettingsDrawer 送 QUALITY_EVENT（detail＝新值）立刻生效（usePersisted 的寫入是 idle 時才落地，不能靠 storage 事件）。
- */
-export const PIXEL_RATIO = { standard: 1.5, high: 2, interact: 1 } as const;
-export const QUALITY_KEY = 'se3d.v1.quality';
-export const QUALITY_EVENT = 'se3d-quality';
-export type Quality = 'high' | 'standard';
-export const isQuality = (v: unknown): v is Quality => v === 'high' || v === 'standard';
-/** 目前設定的畫質（localStorage；沒存過或格式不對＝標準）。 */
-export const readQuality = (): Quality => {
-  try {
-    const q: unknown = JSON.parse(localStorage.getItem(QUALITY_KEY) ?? 'null');
-    if (isQuality(q)) return q;
-  } catch {
-    /* 沒存過或格式不對：標準 */
-  }
-  return 'standard';
-};
-/** 靜止時的 pixelRatio：設定的上限和裝置 dpr 取小。 */
-export const idlePixelRatio = (dpr = window.devicePixelRatio || 1, q: Quality = readQuality()) => Math.min(q === 'high' ? PIXEL_RATIO.high : PIXEL_RATIO.standard, dpr);
-
-const newPart = (c: Ctx, m: MeshData) => {
-  const part = new Mesh(toGeometry(m), c.mesh.material);
-  part.raycast = lazyRaycast;
-  return part;
-};
-/** 從 base（增量）或空的（全量）做出新的一組 chunk：quads = 0 的拿掉。不釋放任何東西（base 可能還在快取裡）。 */
-const nextParts = (c: Ctx, base: Map<number, Mesh<BufferGeometry, MeshLambertMaterial>> | null, items: ChunkItem[]) => {
-  const map = new Map(base ?? []);
-  for (const { k, m } of items) {
-    if (m.quads) map.set(k, newPart(c, m));
-    else map.delete(k);
-  }
-  return map;
-};
-/** 釋放這些組裡沒有任何快取或目前畫的還在用的 geometry。 */
-const disposeOrphans = (c: Ctx, maps: Map<number, Mesh>[]) => {
-  const alive = new Set<Mesh>(c.parts.values());
-  for (const m of c.partsCache.values()) for (const p of m.values()) alive.add(p);
-  for (const m of maps) for (const p of m.values()) if (!alive.has(p)) p.geometry.dispose();
-};
-/**
- * 換上一組主網格 chunk；cache＝存進快取（差異模式那一組不存）。
- * changed＝這一步換掉的 chunk 編號（增量更新時）：閒置補建 BVH 先建它們（下一次滑過最可能碰到的就是這些，plan v15 B4）。
- */
-const showParts = (c: Ctx, map: Map<number, Mesh<BufferGeometry, MeshLambertMaterial>>, shown: { sid: number; key: string } | null, cache: boolean, pin = false, changed: Set<number> | null = null) => {
-  const prev = c.parts;
-  c.partGroup.clear();
-  for (const p of map.values()) c.partGroup.add(p);
-  c.parts = map;
-  c.shown = shown;
-  const evicted: Map<number, Mesh>[] = [prev];
-  if (cache && shown) {
-    const ck = `${shown.sid}|${shown.key}`;
-    c.partsCache.delete(ck);
-    c.partsCache.set(ck, map);
-    // 原始那一組釘住（plan v12 §5.3：restore 回來的 split 都從原始增量）
-    if (pin) c.pinned = ck;
-    while (c.partsCache.size > PARTS_CACHE + (c.pinned && c.partsCache.has(c.pinned) ? 1 : 0)) {
-      const k = [...c.partsCache.keys()].find((x) => x !== c.pinned)!;
-      evicted.push(c.partsCache.get(k)!);
-      c.partsCache.delete(k);
-    }
-  }
-  disposeOrphans(c, evicted);
-  // 單一 idle 排程：新的一組來了只換待建清單；這一步改到的 chunk 排前面
-  const first = changed ? new Set([...changed].map((k) => map.get(k)).filter((m): m is Mesh<BufferGeometry, MeshLambertMaterial> => !!m)) : null;
-  scheduleIdleBVH(map.values(), first?.size ? (m) => first.has(m as Mesh<BufferGeometry, MeshLambertMaterial>) : null);
-};
-
-/** 圖層換 chunk：full = 全部換掉；否則只換 items 裡的（quads = 0 的拿掉）。換掉的立刻釋放（圖層不快取）。 */
-const setLayer = <T extends Mesh | LineSegments>(layer: Layer<T>, items: { k: number; geometry: BufferGeometry | null }[], full: boolean, make: (g: BufferGeometry) => T) => {
-  const drop = (k: number) => {
-    const p = layer.parts.get(k);
-    if (!p) return;
-    layer.group.remove(p);
-    p.geometry.dispose();
-    layer.parts.delete(k);
-  };
-  if (full) for (const k of [...layer.parts.keys()]) drop(k);
-  for (const { k, geometry } of items) {
-    drop(k);
-    if (!geometry) continue;
-    const o = make(geometry);
-    o.renderOrder = layer.order;
-    o.frustumCulled = false;
-    layer.group.add(o);
-    layer.parts.set(k, o);
-  }
-};
-const clearLayer = (layer: Layer<Mesh | LineSegments>) => {
-  setLayer(layer, [], true, () => null as never);
-  layer.shown = null;
-};
-
-/** 收掉即時預覽：預覽網格藏起來、主網格不再挖洞。 */
-const hidePreview = (c: Ctx) => {
-  c.previewMesh.visible = false;
-  c.hole.min.value.set(1, 1, 1);
-  c.hole.max.value.set(0, 0, 0);
-};
-
-export { drawSlice } from './drawSlice';
-
-/**
- * 3D：Worker 做 greedy mesh（同材質同朝向的面合併成大矩形），不染色；選取畫材質原色＋藍色輪廓線、其他結構半透明（plan v17 §5.2）。
- * 有選取時，最後選的結構外框六面中央各一支橘色箭頭：順著拖＝外推（或往那邊平移）、反方向＝內縮；其他地方拖＝轉視角。
- * 體素 y 向下，所以網格 scale y = −1 再平移，讓畫面上方 = y 索引小。
+ * 3D：擁有者送來的網格塊（main、selection、preview 三層）；選取畫材質原色＋藍色輪廓線、其他結構半透明（plan v17 §5.2）。
+ * 有選取時，最後選的結構六面各一支橘色箭頭：順著拖＝外推（或往那邊平移）、反方向＝內縮；其他地方拖＝轉視角。
  */
 export function View3D({
+  client,
   state,
+  model,
   materials,
-  hidden,
-  selMask,
-  selComps,
-  scope,
+  comps,
+  sel,
   selBBox,
   cursor,
   mode,
@@ -339,7 +237,6 @@ export function View3D({
   faceOp,
   onContext,
   onCommit,
-  preview,
   onPreview,
   onPick,
   onHover,
@@ -347,16 +244,13 @@ export function View3D({
   handle,
   busy,
 }: {
-  /** 要畫的狀態；網格在 Worker 裡用它常駐的那一份算，不必把陣列送過去。 */
-  state: EditState;
+  client: VoxelClient;
+  state: ClientState;
+  /** 換了模型（新的載入）：鏡頭回全貌。 */
+  model: unknown;
   materials: Material[];
-  hidden: Set<number>;
-  /** 選取（主執行緒的那份，判斷滑鼠是不是在已選結構上）。 */
-  selMask: Uint8Array | null;
-  /** 選取結構的編號（L.comps 的 index），Worker 依它畫選取層。 */
-  selComps: number[] | null;
-  /** 範圍：選取層只畫 scope 裡的部分（簡化版永遠是整個陣列）。 */
-  scope: Scope;
+  comps: Map<string, Comp>;
+  sel: Set<string>;
   selBBox: BBox | null;
   cursor: Vec3;
   mode: ViewMode;
@@ -364,150 +258,144 @@ export function View3D({
   tool?: 'handles' | null;
   /** 其他結構半透明、選取實色。 */
   dimOthers?: boolean;
-  /** 箭頭畫在哪個外框上（plan v17：最後選的那個結構）；省略＝selBBox。 */
   handleBox?: BBox | null;
-  /** 六個箭頭的位置（貼在結構表面上；plan v19 §3.2）。沒給＝外框每一面中央。 */
+  /** 六個箭頭的位置（擁有者算的，貼在結構表面上）。沒給＝外框每一面中央。 */
   handles?: FaceHandle[] | null;
-  /** 箭頭的說明文字（plan v17：「外推 3 格（1.5 nm）」）。 */
   words: { drag: (dir: Vec3, v: number) => string; hover: (dir: Vec3, grow: string, shrink: string) => string };
-  /** 箭頭拖 n 格 → Op。 */
   faceOp?: (dir: Vec3, n: number) => Op | null;
+  /** 放開箭頭：這一步（預覽留著等正式結果）。 */
   onCommit?: (op: Op) => void;
-  /** 即時預覽（裁切重算的結果，base = 它根據的狀態版本號 sidOf）；null = 沒有。網格在這裡畫，正式網格到了就收掉。 */
-  preview: (Preview & { base: number; mesh?: MeshData }) | null;
-  /** 拖拉中每改一格就要一次預覽；null = 收掉。 */
-  onPreview: (op: Op | null) => boolean;
-  onPick: (voxel: number | null, mode: SelectMode) => void;
-  /** 右鍵點一下（沒拖）在某個結構上：voxel＝點到的那一格。 */
-  onContext?: (voxel: number, x: number, y: number) => void;
+  /** 拖拉中每改一格要一次預覽；null＝收掉。 */
+  onPreview: (op: Op | null) => void;
+  onPick: (key: string | null, cell: Vec3 | null, mode: SelectMode) => void;
+  onContext?: (key: string, x: number, y: number) => void;
   onHover: (text: string | null) => void;
   floatRef: RefObject<HTMLDivElement>;
   handle: MutableRefObject<View3DHandle | null>;
   busy: boolean;
 }) {
-  const vol = state.vol;
+  const vol: Dims = state.size;
+  const volRef = useRef(vol);
+  volRef.current = vol;
   const hostRef = useRef<HTMLDivElement>(null);
   const gizmoRef = useRef<SVGSVGElement>(null);
   const ctxRef = useRef<Ctx | null>(null);
-  /** 按下的處理（capture 階段的原生事件呼叫；每次 render 換成最新的閉包）。 */
   const downHandler = useRef<((e: PointerEvent) => void) | null>(null);
   const bboxRef = useRef(selBBox);
   bboxRef.current = selBBox;
-  const selRef = useRef(selMask);
-  selRef.current = selMask;
   const toolRef = useRef(tool);
   toolRef.current = tool;
-  /** 畫面上的把手（plan v10 §4.5）：每個把手一個物件，每一幀依相機距離縮放成固定螢幕大小。 */
-  const handlesRef = useRef<{ h: Handle3D; obj: ArrowHelper | Mesh }[]>([]);
+  const handlesRef = useRef<{ h: Handle3D; obj: ArrowHelper }[]>([]);
   const handleGroupRef = useRef<Group | null>(null);
   const hoverHandle = useRef<Handle3D | null>(null);
-  /** 拖把手中：按下的位置、法線（或角平分線）1 格投影到螢幕、目前的格數／半徑。 */
   const hdRef = useRef<{ h: Handle3D; sx: number; sy: number; vx: number; vy: number; ppv: number; max: number; v: number; armed: boolean } | null>(null);
-  /** 把手拖拉：pointermove 只記 v，requestAnimationFrame 每幀最多算一次 Op 與預覽（plan v14 P1，和 2D 的 SliceEditor 一樣）。 */
   const hdRaf = useRef(0);
   const hdSent = useRef<number | null>(null);
-  /** 互動中降 pixelRatio（plan v15 B6；掛載時建立）：拖把手、拖筆刷過了死區就 true，放開／Esc false。 */
   const lowResRef = useRef<(on: boolean) => void>(() => {});
   const cancelHdRaf = () => {
     if (hdRaf.current) cancelAnimationFrame(hdRaf.current);
     hdRaf.current = 0;
   };
   useEffect(() => () => cancelAnimationFrame(hdRaf.current), []);
-  /** 每一幀更新把手大小與可見（掛載時的 tick 呼叫）。 */
   const handleTick = useRef<() => void>(() => {});
-  /** 射線命中（掛載時的滾輪、旋轉中心用最新一次 render 的 hit）。 */
-  const hitRef = useRef<(x: number, y: number) => { world: Vector3 } | null>(() => null);
-  /** 鏡頭操作（掛載時建立）：旋轉前定中心、雙擊對準。 */
-  const camRef = useRef<{ pivotAt: (x: number, y: number) => void; lookAtPoint: (p: Vector3) => void } | null>(null);
-  /** 左鍵或右鍵按下的位置（判斷是點還是拖）。 */
+  const camRef = useRef<{ pivotAt: (x: number, y: number) => void; lookAtPoint: (p: Vector3) => void; home: (instant: boolean) => void } | null>(null);
   const downRef = useRef<{ x: number; y: number; button: number } | null>(null);
-  /** 背景點一下要延後清選取：雙擊背景（回全貌）不該順便清掉。 */
   const bgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** 上一次點選：同一個位置再點＝沿射線選下一個。 */
   const lastClick = useRef<{ x: number; y: number; at: number; along: string[]; i: number } | null>(null);
   const [dragTip, setDragTip] = useState<{ text: string; x: number; y: number } | null>(null);
-  /** hover 到的結構名稱，貼在游標旁。 */
   const [hoverTag, setHoverTag] = useState<{ text: string; x: number; y: number } | null>(null);
   const [meshing, setMeshing] = useState(false);
-  /** 還要畫幾格（0 = 靜止不畫）；kick() 之後至少再畫兩格。 */
   const dirty = useRef(3);
   const kick = () => {
     dirty.current = Math.max(dirty.current, 2);
   };
-  // 會改場景的 props 變了才多畫兩格（plan v9 P7：滑鼠在別處移動、父元件重 render 不必重畫 3D）
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(kick, [state, materials, hidden, selMask, selComps, scope, selBBox, cursor, mode, preview, busy, meshing]);
+  useEffect(kick, [state, materials, sel, selBBox, cursor, mode, busy, meshing, comps]);
   const meshingRef = useRef(false);
   meshingRef.current = meshing;
   const busyRef = useRef(busy);
   busyRef.current = busy;
-  const rgb = useMemo(() => {
-    const m = new Map<number, Vec3>();
-    materials.forEach((x) => m.set(x.id, hexToRgb(x.color)));
-    return m;
-  }, [materials]);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
+  // ---- 場景：掛載時建一次（換模型、視窗變大都不重建） ----
   useEffect(() => {
     const host = hostRef.current!;
     const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    // 開發模式：e2e（scripts/e2e/perf.cjs）讀 renderer.info（geometry 數、draw call）
-    if (import.meta.env.DEV) {
-      (window as unknown as { __renderer?: WebGLRenderer }).__renderer = renderer;
-      // e2e（perf.cjs）：事件裡同步建了幾棵 BVH（plan v15 B4：每事件有 8 ms 預算，其餘 idle 補）
-      Object.defineProperty(window, '__bvhBuilds', { get: () => bvhStats.sync, configurable: true });
-      Object.defineProperty(window, '__bvhStats', { get: () => ({ ...bvhStats }), configurable: true });
-    }
-    // 畫質（plan v15 B6）：靜止 ≤ 1.5（設定「高」＝2）、互動中 1.0；setPixelRatio 內部會 setSize，不必再叫
-    let prIdle = idlePixelRatio();
+    if (import.meta.env.DEV) (window as unknown as { __renderer?: WebGLRenderer }).__renderer = renderer;
+    // 畫質：靜止上限 prMax（自動降級會往下調）、互動中 1.0
+    const prTop = idlePixelRatio();
+    let level = 0;
+    let prMax = Math.min(prTop, DEGRADE[0]);
     let low = false;
-    renderer.setPixelRatio(prIdle);
-    const lowRes = (on: boolean) => {
-      low = on;
-      const pr = on ? Math.min(PIXEL_RATIO.interact, prIdle) : prIdle;
+    const applyPr = () => {
+      const pr = low ? Math.min(PIXEL_RATIO.interact, prMax) : prMax;
       if (renderer.getPixelRatio() === pr) return;
       renderer.setPixelRatio(pr);
       kick();
     };
-    lowResRef.current = lowRes;
-    // 設定抽屜改了畫質：立刻換（互動中維持 1.0，放開後用新的靜止值）
-    const onQuality = (e: Event) => {
-      const d = (e as CustomEvent<unknown>).detail;
-      prIdle = idlePixelRatio(undefined, isQuality(d) ? d : readQuality());
-      const pr = low ? Math.min(PIXEL_RATIO.interact, prIdle) : prIdle;
-      if (renderer.getPixelRatio() !== pr) {
-        renderer.setPixelRatio(pr);
-        kick();
-      }
+    renderer.setPixelRatio(prMax);
+    const lowRes = (on: boolean) => {
+      low = on;
+      applyPr();
     };
-    window.addEventListener(QUALITY_EVENT, onQuality);
+    lowResRef.current = lowRes;
+    // 自動降級（plan v24 W8）：連續 5 幀 > 33 ms 降一級；停下來 1 秒回到最高
+    let slow = 0;
+    let lastFrame = 0;
+    let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+    const frameTime = (now: number) => {
+      const dt = lastFrame ? now - lastFrame : 0;
+      lastFrame = now;
+      if (dt > SLOW_FRAME_MS && dt < 500) slow++;
+      else slow = 0;
+      if (slow >= SLOW_FRAMES && level < DEGRADE.length - 1) {
+        level++;
+        slow = 0;
+        prMax = Math.min(prTop, DEGRADE[level]);
+        applyPr();
+        if (import.meta.env.DEV) (window as unknown as { __quality?: number }).__quality = prMax;
+      }
+      if (restoreTimer) clearTimeout(restoreTimer);
+      restoreTimer = setTimeout(() => {
+        lastFrame = 0;
+        if (!level) return;
+        level = 0;
+        prMax = Math.min(prTop, DEGRADE[0]);
+        applyPr();
+      }, RESTORE_MS);
+    };
     renderer.localClippingEnabled = true;
     renderer.outputColorSpace = LinearSRGBColorSpace;
     host.appendChild(renderer.domElement);
     const scene = new Scene();
     scene.background = new Color('#f5f6f8');
-    const size = Math.max(vol.X, vol.Y, vol.Z);
-    const camera = new PerspectiveCamera(40, 1, Math.max(0.5, size * 0.002), size * 40);
+    const sizeOf = () => Math.max(volRef.current.X, volRef.current.Y, volRef.current.Z);
+    const camera = new PerspectiveCamera(40, 1, 0.5, 1000);
     camera.up.set(0, 1, 0);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
     controls.screenSpacePanning = true;
-    // 中鍵也能轉視角（把手模式裡左鍵按在把手上是編輯，其他地方一律轉視角）
     controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.ROTATE, RIGHT: MOUSE.PAN };
-    // 滾輪自己接（plan v10 §4.1）：OrbitControls 的 zoomToCursor＋screenSpacePanning 每滾一下都把 target
-    // 重設到「相機正前方、距離＝新半徑」的點，滾幾下旋轉中心就飄到模型外，之後怎麼拖都拉不回來
+    // 滾輪自己接（plan v10 §4.1）
     controls.enableZoom = false;
-    controls.minDistance = size * 0.08;
-    controls.maxDistance = size * 8;
-    // 極點留一點：正上方也能繼續拖
     controls.minPolarAngle = 0.02;
     controls.maxPolarAngle = Math.PI - 0.02;
-    // 開發模式：e2e（scripts/e2e/m10.cjs）讀旋轉中心
+    /** 視窗大小變了：近遠平面、距離上下限跟著。 */
+    const fitClip = () => {
+      const s = sizeOf();
+      camera.near = Math.max(0.5, s * 0.002);
+      camera.far = s * 40;
+      camera.updateProjectionMatrix();
+      controls.minDistance = s * 0.08;
+      controls.maxDistance = s * 8;
+    };
+    fitClip();
     if (import.meta.env.DEV) (window as unknown as { __controls?: OrbitControls }).__controls = controls;
-    const center = new Vector3(vol.X / 2, vol.Y / 2, vol.Z / 2);
+    const centerOf = () => new Vector3(volRef.current.X / 2, volRef.current.Y / 2, volRef.current.Z / 2);
     const ISO = new Vector3(0.55, 0.38, 0.74).normalize();
     let anim: CamAnim | null = null;
-    /** 看向 target、沿 dir 退到剛好看得到半徑 radius 的距離；回傳相機位置。 */
     const placeFor = (dir: Vector3, target: Vector3, radius: number) => {
       const vf = (camera.fov * Math.PI) / 180;
       const hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
@@ -524,59 +412,46 @@ export function View3D({
       }
       anim = { p0: camera.position.clone(), p1: pos, t0: controls.target.clone(), t1: target, start: performance.now(), ms: 300 };
     };
-    // 全貌只看原本的模型（外圍那一圈空氣不算）
-    const fullRadius = () => 0.5 * Math.hypot(Math.max(8, vol.X - 2 * PAD), Math.max(8, vol.Y - 2 * PAD), Math.max(8, vol.Z - 2 * PAD));
+    // 全貌只看模型本身（視窗外圍的 24 格空氣不算）
+    const PAD = 24;
+    const fullRadius = () => {
+      const v = volRef.current;
+      return 0.5 * Math.hypot(Math.max(8, v.X - 2 * PAD), Math.max(8, v.Y - 2 * PAD), Math.max(8, v.Z - 2 * PAD));
+    };
     const probe = new Raycaster();
-    /** 從 pos 看 target 會不會先被別的面擋住（對準選取用）。 */
     const occluded = (pos: Vector3, target: Vector3, radius: number) => {
-      const ps = ctxRef.current?.parts;
-      if (!ps?.size) return false;
       const dir = target.clone().sub(pos);
       const dist = dir.length();
       probe.set(pos, dir.normalize());
-      beginPickEvent();
-      const h = pickOrdered(probe, ps.values(), true)[0];
+      const h = rayMain(probe)[0];
       return !!h && h.distance < dist - radius;
     };
-    const setView = (preset: ViewPreset, box?: BBox) => {
+    const setView = (preset: ViewPreset, box?: BBox, instant = false) => {
       const b = box ?? bboxRef.current;
-      const target = center.clone();
+      const v = volRef.current;
+      const target = centerOf();
       let radius = fullRadius();
       if (preset === 'fit' && b) {
-        target.set((b.x0 + b.x1 + 1) / 2, vol.Y - (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
+        target.set((b.x0 + b.x1 + 1) / 2, v.Y - (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
         radius = Math.max(4, 0.5 * Math.hypot(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1));
       }
       const cur = camera.position.clone().sub(controls.target).normalize();
-      let dir =
-        preset === 'front'
-          ? new Vector3(0, 0, 1)
-          : preset === 'top'
-            ? new Vector3(0, 1, 0.035).normalize()
-            : preset === 'side'
-              ? new Vector3(-1, 0, 0)
-              : preset === 'fit'
-                ? cur
-                : ISO;
+      let dir = preset === 'front' ? new Vector3(0, 0, 1) : preset === 'top' ? new Vector3(0, 1, 0.035).normalize() : preset === 'side' ? new Vector3(-1, 0, 0) : preset === 'fit' ? cur : ISO;
       let pos = placeFor(dir, target, radius);
-      // 對準選取時沿目前方向看會被擋住，就換成等角方向
       if (preset === 'fit' && occluded(pos, target, radius)) {
         dir = ISO;
         pos = placeFor(dir, target, radius);
       }
-      moveTo(pos, target, preset === 'home' && !ctxRef.current);
+      moveTo(pos, target, instant);
     };
-    setView('home');
-    /** 視線方向上、和 h 同深度的點（旋轉中心放這裡：視線方向不變，畫面不跳）。 */
     const depthPoint = (pos: Vector3, h: Vector3) => {
       const v = camera.getWorldDirection(new Vector3());
       return pos.clone().addScaledVector(v, Math.max(1e-3, h.clone().sub(pos).dot(v)));
     };
-    /** 距離下限：有選取時跟著選取的大小（可以貼近小結構），沒有時整個模型的 8%。 */
     const minDist = () => {
       const b = bboxRef.current;
-      return b ? Math.max(1, 0.3 * Math.hypot(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1)) : size * 0.08;
+      return b ? Math.max(1, 0.3 * Math.hypot(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1)) : sizeOf() * 0.08;
     };
-    /** 滾輪：朝游標下的實際表面縮放，旋轉中心落在那個面上；沒打到東西就朝現在的中心縮放、中心不動。 */
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       anim = null;
@@ -584,19 +459,17 @@ export function View3D({
       const pos = camera.position;
       const maxD = controls.maxDistance;
       const minD = Math.min(minDist(), maxD);
-      const h = hitRef.current(e.clientX, e.clientY);
+      const h = hitWorld(e.clientX, e.clientY);
       if (h) {
-        const H = h.world.clone();
         const v = camera.getWorldDirection(new Vector3());
-        const d0 = H.clone().sub(pos).dot(v);
+        const d0 = h.clone().sub(pos).dot(v);
         if (d0 > 1e-3) {
           let f = 1 - 1 / s;
-          // 深度 d0·(1−f) 夾在 [minD, maxD]
           f = Math.min(f, 1 - minD / d0);
           f = Math.max(f, 1 - maxD / d0);
           if (f > 0 || s < 1) {
-            pos.addScaledVector(H.clone().sub(pos), f);
-            controls.target.copy(depthPoint(pos, H));
+            pos.addScaledVector(h.clone().sub(pos), f);
+            controls.target.copy(depthPoint(pos, h));
           }
           controls.update();
           scheduleRecenter();
@@ -609,39 +482,34 @@ export function View3D({
       controls.update();
       scheduleRecenter();
     };
-    /** 旋轉開始：中心放到游標下（只改深度，不改視線方向）。 */
     const pivotAt = (clientX: number, clientY: number) => {
-      const h = hitRef.current(clientX, clientY);
+      const h = hitWorld(clientX, clientY);
       if (!h) return;
       anim = null;
-      controls.target.copy(depthPoint(camera.position, h.world));
+      controls.target.copy(depthPoint(camera.position, h));
       controls.update();
     };
-    /** 雙擊模型：對準那個點（有動畫，距離不變）。 */
     const lookAtPoint = (p: Vector3) => {
       const dist = camera.position.distanceTo(controls.target);
       const v = camera.getWorldDirection(new Vector3());
       moveTo(p.clone().addScaledVector(v, -dist), p.clone());
     };
-    /**
-     * 自動回正：旋轉中心跑到模型（放大 25%）外、相機退得太遠、或整個模型都在畫面外 → 300 ms 把中心拉回模型中心
-     * （相機位置不動，只轉頭）。滾輪連續滾的時候等停下來再判斷。
-     */
     let recenterTimer: ReturnType<typeof setTimeout> | null = null;
     const recenter = () => {
       recenterTimer = null;
       if (anim) return;
+      const v = volRef.current;
       const t = controls.target;
       const m = 0.25;
       const out = (x: number, n: number) => x < -n * m || x > n * (1 + m);
-      const far = camera.position.distanceTo(center) > fullRadius() * 3;
+      const far = camera.position.distanceTo(centerOf()) > fullRadius() * 3;
       let anyIn = false;
       const p = new Vector3();
-      for (const x of [0, vol.X]) for (const y of [0, vol.Y]) for (const z of [0, vol.Z]) {
+      for (const x of [0, v.X]) for (const y of [0, v.Y]) for (const z of [0, v.Z]) {
         p.set(x, y, z).project(camera);
         if (p.z < 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1) anyIn = true;
       }
-      if (out(t.x, vol.X) || out(t.y, vol.Y) || out(t.z, vol.Z) || far || !anyIn) moveTo(camera.position.clone(), center.clone());
+      if (out(t.x, v.X) || out(t.y, v.Y) || out(t.z, v.Z) || far || !anyIn) moveTo(camera.position.clone(), centerOf());
     };
     const scheduleRecenter = () => {
       if (recenterTimer) clearTimeout(recenterTimer);
@@ -652,58 +520,52 @@ export function View3D({
     const key = new DirectionalLight(0xffffff, LIGHT.key * Math.PI);
     key.position.set(1, 2, 1.5);
     scene.add(key);
-    // plan v17 R7：不畫整個模型的外框
-    // 體素座標的物件：翻 y
-    const voxelSpace = <T extends Mesh | LineSegments | LineLoop>(o: T, order = 0) => {
-      o.scale.set(1, -1, 1);
-      o.position.y = vol.Y;
-      o.renderOrder = order;
-      o.frustumCulled = false;
-      scene.add(o);
-      return o;
-    };
-    // 沒有預覽時盒子是空的（min > max），什麼都不挖
-    const hole: Ctx['hole'] = { min: { value: new Vector3(1, 1, 1) }, max: { value: new Vector3(0, 0, 0) } };
-    const mainParams = { vertexColors: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 } as const;
-    const mesh = voxelSpace(new Mesh(new BufferGeometry(), withHole(new MeshLambertMaterial(mainParams), hole)));
-    // 點選與滑過提示走 BVH（three-mesh-bvh），不必每次掃過全部三角形
-    mesh.raycast = acceleratedRaycast;
-    const parts = new Map<number, Mesh<BufferGeometry, MeshLambertMaterial>>();
-    const partsCache: Ctx['partsCache'] = new Map();
-    const partGroup = new Group();
-    partGroup.scale.set(1, -1, 1);
-    partGroup.position.y = vol.Y;
-    scene.add(partGroup);
-    const previewMesh = voxelSpace(new Mesh(new BufferGeometry(), new MeshLambertMaterial(mainParams)));
-    previewMesh.visible = false;
-    const layerOf = <T extends Mesh | LineSegments>(material: ThreeMaterial, order: number): Layer<T> => {
+
+    // ---- 前端座標的根：y 翻轉；core＝負的視窗起點 ----
+    const voxel = new Group();
+    voxel.scale.set(1, -1, 1);
+    scene.add(voxel);
+    const core = new Group();
+    voxel.add(core);
+    const shared: Shared = { palette: { value: paletteTexture([]) } };
+    const mainSolid = { value: 1 };
+    const selSolid = { value: 0 };
+    const tint = SEL_RGB.map((v) => v / 255) as Vec3;
+    const mkLayer = (material: MeshLambertMaterial, order: number): Layer => {
       const group = new Group();
-      group.scale.set(1, -1, 1);
-      group.position.y = vol.Y;
-      group.visible = false;
-      scene.add(group);
-      return { group, parts: new Map(), shown: null, material, order };
+      group.renderOrder = order;
+      core.add(group);
+      return { group, parts: new Map(), material, final: true };
     };
-    const selFill = layerOf<Mesh>(withHole(new MeshLambertMaterial({ color: 0x1677ff, transparent: true, opacity: 0.22, depthWrite: false, side: DoubleSide }), hole), 2);
-    const selEdges = layerOf<LineSegments>(new LineBasicMaterial({ color: 0x1677ff, transparent: true, opacity: 0.85 }), 5);
+    const layers: Ctx['layers'] = {
+      main: mkLayer(chunkMaterial(shared, { solid: mainSolid }), 0),
+      selection: mkLayer(chunkMaterial(shared, { solid: selSolid, tint, inflate: INFLATE }), 2),
+      preview: mkLayer(chunkMaterial(shared, { solid: mainSolid }), 1),
+    };
+    const sm = layers.selection.material;
+    sm.transparent = true;
+    sm.opacity = 0.22;
+    sm.depthWrite = false;
+    const edges: Ctx['edges'] = { group: new Group(), parts: new Map(), material: new LineBasicMaterial({ color: 0x1677ff, transparent: true, opacity: 0.85 }) };
+    core.add(edges.group);
+    // 外框、十字：前端座標（掛在 voxel 下面，不必再翻 y）
     const selBox = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: 0x1677ff }));
     selBox.visible = false;
-    scene.add(selBox);
-    // 滑過未選取的結構：細灰框
+    voxel.add(selBox);
     const hoverBox = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: 0x595959, transparent: true, opacity: 0.8 }));
     hoverBox.visible = false;
-    scene.add(hoverBox);
+    voxel.add(hoverBox);
     const stepLine = new LineSegments(new BufferGeometry(), new LineDashedMaterial({ color: BRUSH_COLOR, dashSize: 2, gapSize: 1.5, transparent: true, opacity: 1, depthTest: false }));
     stepLine.visible = false;
     stepLine.renderOrder = 6;
-    scene.add(stepLine);
+    voxel.add(stepLine);
     let stepTimer: ReturnType<typeof setInterval> | null = null;
     const stepBox = (b: BBox) => {
       if (stepTimer) clearInterval(stepTimer);
       stepLine.geometry.dispose();
       stepLine.geometry = boxEdges(b);
       stepLine.computeLineDistances();
-      stepLine.position.set((b.x0 + b.x1 + 1) / 2, vol.Y - (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
+      stepLine.position.set((b.x0 + b.x1 + 1) / 2, (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
       stepLine.visible = true;
       const m = stepLine.material;
       m.opacity = 1;
@@ -711,7 +573,6 @@ export function View3D({
       const fade = reducedMotion() ? 0 : 500;
       stepTimer = setInterval(() => {
         const t = performance.now() - t0;
-        // 1 秒全亮、最後 0.5 秒淡出（減少動態：1.5 秒後直接收掉）
         m.opacity = t < 1500 - fade ? 1 : Math.max(0, (1500 - t) / Math.max(1, fade));
         if (t >= 1500) {
           stepLine.visible = false;
@@ -722,22 +583,91 @@ export function View3D({
       }, 50);
       kick();
     };
-    // 十字：淡一點，別和筆刷圈搶
     const cross = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: 0xd46b08, transparent: true, opacity: 0.5 }));
-    scene.add(cross);
+    voxel.add(cross);
     const handleGroup = new Group();
     scene.add(handleGroup);
     handleGroupRef.current = handleGroup;
-    ctxRef.current = { renderer, scene, camera, controls, mesh, parts, partGroup, shown: null, partsCache, selFill, selEdges, selBox, hoverBox, previewMesh, hole, cross };
-    // 按下要在 OrbitControls（掛在 canvas 上）之前決定是不是拖箭頭：capture 階段先跑，拖箭頭就先把 controls 關掉，
-    // OrbitControls 連這一下都不會記到。之前是 React 的 onPointerDown 事後才關，OrbitControls 已經記了一個指標、
-    // 又因為指標被我們捕捉而收不到放開，之後滾輪縮放就一直沒反應（視角像被鎖住）。
-    // 會拾取的事件（plan v15 B4）：capture 階段先重設這一事件的 BVH 建置預算（比 onDown 先註冊所以先跑），順便多畫兩格
-    //（滑鼠在別處移動、父元件重 render 不必重畫 3D，plan v9 P7）
-    const onEvent = () => {
-      beginPickEvent();
+    const c: Ctx = { renderer, scene, camera, controls, voxel, core, layers, edges, selBox, hoverBox, cross, mainSolid, selSolid, shared };
+    ctxRef.current = c;
+
+    // ---- 網格塊：擁有者的 meshes 事件直接掛上場景 ----
+    const n = () => client.state?.chunkSize ?? 32;
+    /** 預覽層有的網格塊：主層、選取層同一塊藏起來。 */
+    const applyShadow = () => {
+      const pv = layers.preview.parts;
+      for (const l of [layers.main, layers.selection]) for (const [k, m] of l.parts) m.visible = !pv.has(k);
+      for (const [k, e] of edges.parts) e.visible = !pv.has(k);
+    };
+    const dropEdge = (k: number) => {
+      const e = edges.parts.get(k);
+      if (!e) return;
+      edges.group.remove(e);
+      e.geometry.dispose();
+      edges.parts.delete(k);
+    };
+    let selQuads = 0;
+    const onMeshes = (e: MeshesEvent) => {
+      const L = layers[e.layer];
+      const drop = (k: number) => {
+        const m = L.parts.get(k);
+        if (!m) return;
+        L.group.remove(m);
+        m.geometry.dispose();
+        L.parts.delete(k);
+        if (e.layer === 'selection') {
+          selQuads -= (m.userData.quads as number) ?? 0;
+          dropEdge(k);
+        }
+      };
+      for (const k of e.removed) drop(k);
+      for (const ch of e.chunks) {
+        drop(ch.key);
+        if (!ch.quads) continue;
+        const m = new Mesh(toGeometry(ch, n()), L.material);
+        m.position.set(ch.origin[0], ch.origin[1], ch.origin[2]);
+        m.renderOrder = L.group.renderOrder;
+        m.userData.quads = ch.quads;
+        m.userData.key = ch.key;
+        m.matrixAutoUpdate = false;
+        m.updateMatrix();
+        L.group.add(m);
+        L.parts.set(ch.key, m);
+        if (e.layer === 'selection') {
+          selQuads += ch.quads;
+          if (selQuads <= EDGE_QUADS_MAX) {
+            const ln = new LineSegments(new EdgesGeometry(m.geometry, 30), edges.material);
+            ln.position.copy(m.position);
+            ln.renderOrder = 5;
+            edges.group.add(ln);
+            edges.parts.set(ch.key, ln);
+          }
+        }
+      }
+      if (e.layer === 'selection' && selQuads > EDGE_QUADS_MAX) for (const k of [...edges.parts.keys()]) dropEdge(k);
+      L.final = e.final;
+      if (e.layer === 'main') setMeshing(!e.final);
+      if (import.meta.env.DEV && e.layer === 'main' && e.final) (window as unknown as { __meshAt?: { t: number } }).__meshAt = { t: performance.now() };
+      applyShadow();
       kick();
     };
+    const offMeshes = client.on('meshes', onMeshes);
+
+    // ---- 拾取（同步，只給滾輪、旋轉中心、雙擊、遮擋判斷用；選結構走擁有者） ----
+    const ray = new Raycaster();
+    const rayMain = (r: Raycaster) => {
+      const objs = [...layers.main.parts.values(), ...layers.preview.parts.values()].filter((m) => m.visible);
+      return r.intersectObjects(objs, false);
+    };
+    const rayAtClient = (x: number, y: number) => {
+      const rc = host.getBoundingClientRect();
+      ray.setFromCamera(new Vector2(((x - rc.left) / rc.width) * 2 - 1, -((y - rc.top) / rc.height) * 2 + 1), camera);
+      return ray;
+    };
+    const hitWorld = (x: number, y: number) => rayMain(rayAtClient(x, y))[0]?.point ?? null;
+    hitRef.current = hitWorld;
+
+    const onEvent = () => kick();
     const kickEvents = ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'keydown', 'dblclick'] as const;
     kickEvents.forEach((ev) => host.addEventListener(ev, onEvent, { capture: true, passive: true }));
     const onDown = (e: PointerEvent) => downHandler.current?.(e);
@@ -755,17 +685,22 @@ export function View3D({
         flashTimer.push(setTimeout(off, t + 150));
       });
     };
-
     handle.current = {
-      setView,
+      setView: (p) => setView(p),
       flash,
-      lookAt: (p) => lookAtPoint(new Vector3(p[0] + 0.5, vol.Y - p[1] - 0.5, p[2] + 0.5)),
+      lookAt: (p) => lookAtPoint(new Vector3(p[0] + 0.5, volRef.current.Y - p[1] - 0.5, p[2] + 0.5)),
       focusBox: (b) => setView('fit', b),
       stepBox,
     };
-    camRef.current = { pivotAt, lookAtPoint };
+    camRef.current = {
+      pivotAt,
+      lookAtPoint,
+      home: (instant) => {
+        fitClip();
+        setView('home', undefined, instant);
+      },
+    };
     host.addEventListener('wheel', onWheel, { passive: false });
-
     const ro = new ResizeObserver(() => {
       const w = host.clientWidth;
       const h = host.clientHeight;
@@ -776,8 +711,6 @@ export function View3D({
       camera.updateProjectionMatrix();
     });
     ro.observe(host);
-    // 選取標籤的寬度（plan v15 B5）：ResizeObserver 量一次存起來，render loop 不讀 DOM。
-    // display:none 時量到 0，留著上一次的寬；文字變了（換選取、改名）會再量，順便多畫兩格讓位置跟上
     const tagW = { current: 0 };
     const tagEl = floatRef.current;
     const tagRo = tagEl
@@ -791,7 +724,6 @@ export function View3D({
       : null;
     if (tagEl) tagRo!.observe(tagEl);
 
-    // 小標籤與座標軸小圖在 render loop 裡投影定位，不走 React 狀態
     const p = new Vector3();
     const q = camera.quaternion.clone();
     const axes: [Axis, Vector3][] = [
@@ -800,9 +732,6 @@ export function View3D({
       ['z', new Vector3(0, 0, 1)],
     ];
     let raf = 0;
-    // 只在有變化時才畫（鏡頭動、動畫、滑鼠事件、React 更新、Worker 結果到了）：
-    // 靜止時不佔主執行緒，Worker 結果回來能馬上處理
-    // 轉視角中（plan v15 B6）：start 之後第一次真的動了才降 pixelRatio（點一下不拖不會閃一格）；end 恢復（阻尼尾巴用全解析度）
     let orbiting = false;
     const onOrbitStart = () => {
       orbiting = true;
@@ -827,13 +756,13 @@ export function View3D({
         if (k >= 1) anim = null;
         kick();
       }
-      // 阻尼還在動時 update 會回 true
       if (controls.update()) kick();
       if (dirty.current <= 0) {
         raf = requestAnimationFrame(tick);
         return;
       }
       dirty.current--;
+      frameTime(performance.now());
       handleTick.current();
       renderer.render(scene, camera);
       const tag = floatRef.current;
@@ -843,24 +772,22 @@ export function View3D({
         else {
           const w = host.clientWidth;
           const h = host.clientHeight;
+          const Y = volRef.current.Y;
           let top = Infinity;
           let sx = 0;
           for (const x of [b.x0, b.x1 + 1])
             for (const y of [b.y0, b.y1 + 1])
               for (const z of [b.z0, b.z1 + 1]) {
-                p.set(x, vol.Y - y, z).project(camera);
-                const px = ((p.x + 1) / 2) * w;
+                p.set(x, Y - y, z).project(camera);
+                sx += ((p.x + 1) / 2) * w;
                 const py = ((1 - p.y) / 2) * h;
-                sx += px;
                 if (py < top) top = py;
               }
           const cx = sx / 8;
-          // 寬度由 ResizeObserver 量（plan v15 B5）：這裡只寫 style，不讀 offsetWidth（讀會強制 layout，下一幀又 thrash）
           const tw = tagW.current || 300;
-          const minTop = 8;
           tag.style.display = '';
           tag.style.left = `${Math.max(8, Math.min(w - tw - 8, cx - tw / 2))}px`;
-          tag.style.top = `${Math.max(minTop, Math.min(h - 48, top - 44))}px`;
+          tag.style.top = `${Math.max(8, Math.min(h - 48, top - 44))}px`;
         }
       }
       const gz = gizmoRef.current;
@@ -870,10 +797,8 @@ export function View3D({
         items.forEach(({ a, v }, k) => {
           const line = gz.querySelector<SVGLineElement>(`[data-axis-line="${a}"]`)!;
           const text = gz.querySelector<SVGTextElement>(`[data-axis-text="${a}"]`)!;
-          const ex = 36 + v.x * 24;
-          const ey = 36 - v.y * 24;
-          line.setAttribute('x2', ex.toFixed(1));
-          line.setAttribute('y2', ey.toFixed(1));
+          line.setAttribute('x2', (36 + v.x * 24).toFixed(1));
+          line.setAttribute('y2', (36 - v.y * 24).toFixed(1));
           line.style.opacity = String(0.55 + 0.45 * ((v.z + 1) / 2));
           text.setAttribute('x', (36 + v.x * 31).toFixed(1));
           text.setAttribute('y', (36 - v.y * 31 + 3.5).toFixed(1));
@@ -885,12 +810,14 @@ export function View3D({
     tick();
     return () => {
       cancelAnimationFrame(raf);
+      offMeshes();
       controls.removeEventListener('start', onOrbitStart);
       controls.removeEventListener('change', onOrbitChange);
       controls.removeEventListener('end', onOrbitEnd);
       kickEvents.forEach((ev) => host.removeEventListener(ev, onEvent, { capture: true }));
       flashTimer.forEach(clearTimeout);
       if (stepTimer) clearInterval(stepTimer);
+      if (restoreTimer) clearTimeout(restoreTimer);
       ro.disconnect();
       tagRo?.disconnect();
       host.removeEventListener('pointerdown', onDown, { capture: true });
@@ -900,173 +827,91 @@ export function View3D({
       camRef.current = null;
       controls.dispose();
       scene.traverse((o) => {
-        if (o instanceof Mesh || o instanceof LineSegments || o instanceof LineLoop) {
-          o.geometry.dispose();
-          (o.material as { dispose: () => void }).dispose();
-        }
+        if (o instanceof Mesh || o instanceof LineSegments) o.geometry.dispose();
       });
-      // 快取裡、不在場景上的 chunk
-      for (const m of partsCache.values()) for (const p of m.values()) p.geometry.dispose();
-      for (const l of [selFill, selEdges]) l.material.dispose();
-      window.removeEventListener(QUALITY_EVENT, onQuality);
+      for (const l of Object.values(layers)) l.material.dispose();
+      edges.material.dispose();
+      shared.palette.value.dispose();
       renderer.dispose();
       host.removeChild(renderer.domElement);
       ctxRef.current = null;
     };
-  }, [vol.X, vol.Y, vol.Z]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client]);
+  const hitRef = useRef<(x: number, y: number) => Vector3 | null>(() => null);
 
-  // 主網格（Worker greedy mesh，切 chunk）：一步之後只換改到的 chunk（§8.4）。
-  // 差異模式（plan v12 §5.2）不再另外要整個模型的 ghost：主網格同一組 chunk、只換材質（下面的材質 effect），改到的實色層另外畫。
-  // 只採用最新一次請求的結果
-  const meshSeq = useRef(0);
+  // ---- 視窗：y 翻轉的位置、負的起點；起點移動時鏡頭跟著平移（畫面不跳） ----
+  const prevView = useRef<{ Y: number } | null>(null);
   useEffect(() => {
     const c = ctxRef.current;
     if (!c) return;
-    const seq = ++meshSeq.current;
-    setMeshing(true);
-    const key = [[...hidden].sort().join(','), materials.map((m) => m.color).join('')].join('|');
-    const sid = sidOf(state);
-    const done = (n: number, full: boolean) => {
-      // 量測用（scripts/e2e/perf.cjs）：最近一次換上正式網格的時間與換了幾個 chunk
-      (window as unknown as { __meshAt?: { t: number; n: number; full: boolean } }).__meshAt = { t: performance.now(), n, full };
-      // 正式網格到了，預覽收掉
-      hidePreview(c);
-    };
-    let req: Promise<void>;
-    // 快取裡有（看原始、切 split、復原）：直接換上，不必跟 Worker 要
-    const hit = c.partsCache.get(`${sid}|${key}`);
-    if (hit) {
-      showParts(c, hit, { sid, key }, true, state.owner === 'base' || state.owner === undefined);
-      done(0, false);
-      req = Promise.resolve();
-    } else {
-      const pin = state.owner === 'base' || state.owner === undefined;
-      const fetch = (base: number | undefined, alts: number[]): Promise<void> =>
-        call('chunks', { sid, key, hidden: hiddenTable(hidden), diff: false, palette: palette(materials), base, alts }).then((r) => {
-          if (seq !== meshSeq.current || !ctxRef.current) return;
-          const from = r.full ? null : r.from === c.shown?.sid ? c.parts : (c.partsCache.get(`${r.from}|${key}`) ?? null);
-          // 底那一組剛好不在了：退回全量
-          if (!r.full && !from) return fetch(undefined, []);
-          showParts(c, nextParts(c, from, r.items), { sid, key }, true, pin, r.full ? null : new Set(r.items.map((it) => it.k)));
-          done(r.items.length, r.full);
-        });
-      // 快取裡同畫法的其他版本：Worker 可以從其中一個增量（restore 回來的 split 從原始那一組）
-      const alts = [...c.partsCache.keys()].filter((k) => k.endsWith(`|${key}`) && k.indexOf('|') === k.length - key.length - 1).map((k) => Number(k.slice(0, k.indexOf('|'))));
-      req = fetch(c.shown && c.shown.key === key ? c.shown.sid : undefined, alts);
+    const Y = state.size.Y;
+    c.voxel.position.y = Y;
+    c.core.position.set(-state.origin[0], -state.origin[1], -state.origin[2]);
+    const prev = prevView.current;
+    const [sx, sy, sz] = state.shift;
+    if (prev && (sx || sy || sz || prev.Y !== Y)) {
+      const d = new Vector3(sx, Y - prev.Y - sy, sz);
+      c.camera.position.add(d);
+      c.controls.target.add(d);
+      c.controls.update();
     }
-    req.then(() => (setMeshing(false), kick())).catch(() => setMeshing(false));
-  }, [state, materials, hidden]);
+    prevView.current = { Y };
+    kick();
+  }, [state]);
+  // 換模型：鏡頭回全貌
+  useEffect(() => {
+    camRef.current?.home(true);
+  }, [model]);
 
+  // ---- 調色盤 ----
   useEffect(() => {
     const c = ctxRef.current;
     if (!c) return;
-    // 有選取：其他結構淡到 0.15（還看得出鄰居怎麼跟著動，但不擋住選到的結構和箭頭；選取另外由選取層畫實色）
+    paletteTexture(materials, c.shared.palette.value);
+    kick();
+  }, [materials]);
+
+  // ---- 有選取：其他結構淡到 0.15、選取層畫材質原色；沒有：選取層半透明藍 ----
+  useEffect(() => {
+    const c = ctxRef.current;
+    if (!c) return;
     const dim = dimOthers && mode !== 'orig';
-    for (const mat of [c.mesh.material, c.previewMesh.material]) {
-      const main = mat === c.mesh.material;
-      const op = dim && main ? 0.15 : 1;
-      mat.transparent = op < 1;
-      mat.opacity = op;
-      mat.depthWrite = op === 1;
-      mat.needsUpdate = true;
-    }
-    const sm = c.selFill.material as MeshLambertMaterial;
-    sm.vertexColors = dim;
-    sm.color.set(dim ? 0xffffff : 0x1677ff);
+    const mm = c.layers.main.material;
+    mm.transparent = dim;
+    mm.opacity = dim ? 0.15 : 1;
+    mm.depthWrite = !dim;
+    mm.needsUpdate = true;
+    const sm = c.layers.selection.material;
+    c.selSolid.value = dim ? 1 : 0;
     sm.transparent = !dim;
     sm.opacity = dim ? 1 : 0.22;
     sm.depthWrite = dim;
     sm.needsUpdate = true;
+    c.layers.selection.group.visible = mode !== 'orig';
+    c.edges.group.visible = mode !== 'orig';
     kick();
   }, [dimOthers, mode]);
 
-  // 即時預覽：裁切範圍（外加一圈鄰居）在主執行緒 greedy mesh，主網格同一範圍挖掉；正式網格 swap 時收掉
+  // ---- 選取外框 ----
   useEffect(() => {
     const c = ctxRef.current;
     if (!c) return;
-    if (!preview || preview.base !== sidOf(state) || mode === 'orig') {
-      hidePreview(c);
-      return;
-    }
-    const b = preview.box;
-    // Worker 算好的網格（拖拉第 2 級，§4.5）直接用；否則主執行緒自己做（同一個純函式）
-    const m =
-      preview.mesh ??
-      previewMesh(vol, b, preview.data, (id) => hidden.has(id), (code) => {
-        const [r, g, bl] = rgb.get(code & 255) ?? [255, 0, 255];
-        return code & DIFF_BIT ? [(r / 255) * 0.35 + 0.65, (g / 255) * 0.35 + 0.2, (bl / 255) * 0.35 + 0.2] : [r / 255, g / 255, bl / 255];
-      }, null);
-    c.previewMesh.geometry.dispose();
-    c.previewMesh.geometry = toGeometry(m);
-    c.previewMesh.visible = true;
-    c.hole.min.value.set(b.x0 - HOLE_EPS, b.y0 - HOLE_EPS, b.z0 - HOLE_EPS);
-    c.hole.max.value.set(b.x1 + 1 + HOLE_EPS, b.y1 + 1 + HOLE_EPS, b.z1 + 1 + HOLE_EPS);
-  }, [preview]);
-
-  /** 選取的結構 key（不隨 relabel 換編號）：選取層的畫法 key。 */
-  const selKeys = useMemo(() => (selComps ?? []).map((i) => state.L.comps[i]?.key).sort().join(','), [selComps, state]);
-  // 選取：半透明網格（只含 affMask，沿法線外推）＋ bbox 線框；換選取時先藏舊的再等新的
-  const selSeq = useRef(0);
-  useEffect(() => {
-    const c = ctxRef.current;
-    if (!c) return;
-    const seq = ++selSeq.current;
-    const L = c.selFill;
-    if (!selComps?.length || !selBBox) {
+    if (!selBBox || mode === 'orig') {
       c.selBox.visible = false;
-      L.group.visible = false;
-      clearLayer(L);
-      c.selEdges.group.visible = false;
-      clearLayer(c.selEdges);
       return;
     }
     const b = selBBox;
     c.selBox.geometry.dispose();
     c.selBox.geometry = boxEdges(b);
-    c.selBox.position.set((b.x0 + b.x1 + 1) / 2, vol.Y - (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
+    c.selBox.position.set((b.x0 + b.x1 + 1) / 2, (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
     c.selBox.visible = true;
-    const tint = SEL_RGB.map((v) => v / 255) as Vec3;
-    // key＝選了哪些結構（key 不隨 relabel 換編號）＋範圍：同一個選取、每一步只重算改到的 chunk（§4.6）
-    const solid = dimOthers && mode !== 'orig';
-    const key = `${selKeys}|${scope.axis}:${scope.lo}-${scope.hi}${solid ? `|solid|${materials.map((m) => m.color).join('')}` : ''}`;
-    const sid = sidOf(state);
-    const base = L.shown?.key === key ? L.shown.sid : undefined;
-    // 換選取時先藏舊的再等新的
-    if (base === undefined) L.group.visible = false;
-    call('layer', { sid, key, filter: { comps: selComps, scope, box: b }, tint, inflate: INFLATE, base, ...(solid ? { palette: palette(materials) } : {}) })
-      .then((r) => {
-        if (seq !== selSeq.current || !ctxRef.current) return;
-        setLayer(L, r.items.map((it) => ({ k: it.k, geometry: it.m.quads ? toGeometry(it.m) : null })), r.full, (g) => new Mesh(g, L.material));
-        L.shown = { sid, key };
-        L.group.visible = true;
-        // 輪廓線：選取層每個 chunk 一份；總 quads 太多就不描（EdgesGeometry 是 O(n log n)）
-        const E = c.selEdges;
-        let quads = 0;
-        for (const p of L.parts.values()) quads += p.geometry.attributes.position.count / 6;
-        if (quads > EDGE_QUADS_MAX) clearLayer(E);
-        else {
-          const full = r.full || E.shown?.key !== key;
-          const ks = full ? [...L.parts.keys()] : r.items.map((it) => it.k);
-          if (full) clearLayer(E);
-          setLayer(E, ks.map((k) => ({ k, geometry: L.parts.has(k) ? new EdgesGeometry(L.parts.get(k)!.geometry, 30) : null })), full, (g) => new LineSegments(g, E.material));
-          E.shown = { sid, key };
-        }
-        E.group.visible = mode !== 'orig';
-        kick();
-      })
-      .catch(() => {}); // 過期的版本：等新的 state 再畫
-  }, [state, selComps, scope, selBBox, selKeys, dimOthers, mode, materials]);
+  }, [selBBox, mode]);
 
-  // 把手（plan v10 §4.5）：面把手＝選取外框六面中央的箭頭；角把手＝剖面四個角的小菱形（範圍中點那一片）。
-  // 永遠畫在最上面、固定螢幕大小（每一幀在 handleTick 縮放）；背對相機的面把手不畫。
+  // ---- 把手 ----
   useEffect(() => {
     const g = handleGroupRef.current;
     if (!g) return;
-    // 量測用（perf.cjs，plan v15 B1）：這個 effect 跑了幾次＝把手拆掉重建了幾次；點切面換 cursor 不該增加
-    if (import.meta.env.DEV) {
-      const w = window as unknown as { __handleBuilds?: number };
-      w.__handleBuilds = (w.__handleBuilds ?? 0) + 1;
-    }
     for (const { obj } of handlesRef.current) {
       g.remove(obj);
       const label = obj.userData.label as Sprite | undefined;
@@ -1075,26 +920,22 @@ export function View3D({
         label.material.map?.dispose();
         label.material.dispose();
       }
-      if (obj instanceof ArrowHelper) obj.dispose();
-      else {
-        obj.geometry.dispose();
-        (obj.material as MeshBasicMaterial).dispose();
-      }
+      obj.dispose();
     }
     handlesRef.current = [];
     hoverHandle.current = null;
     kick();
     const hb = handleBox ?? selBBox;
     if (tool !== 'handles' || !hb || mode === 'orig') return;
-    const world = (p: Vec3) => new Vector3(p[0], vol.Y - p[1], p[2]);
+    const Y = vol.Y;
+    const world = (p: Vec3) => new Vector3(p[0], Y - p[1], p[2]);
     for (const f of handles ?? faceHandles(hb)) {
-      const a = new ArrowHelper(new Vector3(f.dir[0], -f.dir[1], f.dir[2]), world(f.pos), 1, handleColor(f.dir));
+      const a = new ArrowHelper(new Vector3(f.dir[0], -f.dir[1], f.dir[2]), world(f.pos), 1, HANDLE_ORANGE);
       for (const m of [a.line.material, a.cone.material] as (LineBasicMaterial | MeshBasicMaterial)[]) {
         m.depthTest = false;
         m.transparent = true;
       }
       a.renderOrder = a.line.renderOrder = a.cone.renderOrder = 8;
-      // 箭頭旁標「上下左右前後」（和面板按鈕、方向鍵一致）
       const label = labelSprite(faceName(f.dir));
       a.userData.label = label;
       g.add(label);
@@ -1113,28 +954,21 @@ export function View3D({
     for (const { h, obj } of handlesRef.current) {
       const wpp = cam.position.distanceTo(obj.position) * k;
       const on = h === active;
-      if (h.kind === 'face') {
-        const toEye: Vec3 = [cam.position.x - obj.position.x, -(cam.position.y - obj.position.y), cam.position.z - obj.position.z];
-        // 背對相機的箭頭半透明（plan v17 §5.2），還是點得到
-        const front = facesCamera(h.dir, toEye) || on;
-        obj.visible = true;
-        const len = HANDLE_PX * 2 * wpp * (on ? 1.25 : 1);
-        (obj as ArrowHelper).setLength(len, len * 0.5, len * 0.4);
-        (obj as ArrowHelper).setColor(on ? HANDLE_HOT : handleColor(h.dir));
-        for (const m of [(obj as ArrowHelper).line.material, (obj as ArrowHelper).cone.material] as (LineBasicMaterial | MeshBasicMaterial)[]) m.opacity = front ? 1 : 0.35;
-        const label = obj.userData.label as Sprite | undefined;
-        if (label) {
-          label.position.copy(obj.position).addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), len * 1.35);
-          label.scale.setScalar(HANDLE_PX * 0.9 * wpp);
-          label.material.opacity = front ? 1 : 0.35;
-        }
-      } else {
-        obj.scale.setScalar(HANDLE_PX * 0.9 * wpp * (on ? 1.3 : 1));
-        ((obj as Mesh).material as MeshBasicMaterial).color.setHex(on ? HANDLE_HOT : CORNER_COLOR);
+      const toEye: Vec3 = [cam.position.x - obj.position.x, -(cam.position.y - obj.position.y), cam.position.z - obj.position.z];
+      const front = facesCamera(h.dir, toEye) || on;
+      obj.visible = true;
+      const len = HANDLE_PX * 2 * wpp * (on ? 1.25 : 1);
+      obj.setLength(len, len * 0.5, len * 0.4);
+      obj.setColor(on ? HANDLE_HOT : HANDLE_ORANGE);
+      for (const m of [obj.line.material, obj.cone.material] as (LineBasicMaterial | MeshBasicMaterial)[]) m.opacity = front ? 1 : 0.35;
+      const label = obj.userData.label as Sprite | undefined;
+      if (label) {
+        label.position.copy(obj.position).addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), len * 1.35);
+        label.scale.setScalar(HANDLE_PX * 0.9 * wpp);
+        label.material.opacity = front ? 1 : 0.35;
       }
     }
   };
-  /** 游標下的把手（螢幕距離 ≤ 熱區）。 */
   const handleAt = (clientX: number, clientY: number) => {
     const c = ctxRef.current;
     const host = hostRef.current;
@@ -1144,9 +978,7 @@ export function View3D({
     return pickHandle(
       handlesRef.current.map(({ h, obj }) => {
         if (!obj.visible) return { h, screen: null };
-        // 面把手抓箭頭中段（不是面中央，免得和面上的點選搶）
-        if (h.kind === 'face') v.copy(obj.position).addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), (obj as ArrowHelper).cone.position.y * 0.75);
-        else v.copy(obj.position);
+        v.copy(obj.position).addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), obj.cone.position.y * 0.75);
         v.project(c.camera);
         return { h, screen: v.z > 1 ? null : ([((v.x + 1) / 2) * r.width + r.left, ((1 - v.y) / 2) * r.height + r.top] as [number, number]) };
       }),
@@ -1154,7 +986,6 @@ export function View3D({
       clientY,
     );
   };
-  // 開發模式：e2e（scripts/e2e/m10.cjs）拿把手的螢幕位置（和點把手用同一套投影）
   if (import.meta.env.DEV)
     (window as unknown as { __handles?: () => unknown[] }).__handles = () => {
       const c = ctxRef.current;
@@ -1162,112 +993,58 @@ export function View3D({
       if (!c || !host) return [];
       const r = host.getBoundingClientRect();
       return handlesRef.current.map(({ h, obj }) => {
-        const v = obj.position.clone();
-        if (h.kind === 'face') v.addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), (obj as ArrowHelper).cone.position.y * 0.75);
+        const v = obj.position.clone().addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), obj.cone.position.y * 0.75);
         v.project(c.camera);
         return { ...h, visible: obj.visible, x: ((v.x + 1) / 2) * r.width + r.left, y: ((1 - v.y) / 2) * r.height + r.top };
       });
     };
-  /** 面把手的說明：用螢幕方向說哪邊拖＝長、哪邊拖＝縮（例如「往左拖＝長、往右拖＝縮」）。 */
   const faceTag = (h: Handle3D) => {
     const { vx, vy, pxPerVoxel } = screenVectors(h.pos, h.dir);
     const w = faceDragWords(vx, vy, pxPerVoxel);
     return words.hover(h.dir, w.grow, w.shrink);
   };
   const handleTip = (h: Handle3D, v: number) => (v ? `${words.drag(h.dir, v)} · 放開完成，Esc 取消` : faceTag(h));
-  const handleOpOf = (d: NonNullable<typeof hdRef.current>) =>
-    !d.v ? null : (faceOp?.(d.h.dir, d.v) ?? null);
+  const handleOpOf = (d: NonNullable<typeof hdRef.current>) => (!d.v ? null : (faceOp?.(d.h.dir, d.v) ?? null));
 
-  // 十字
+  // ---- 十字 ----
   useEffect(() => {
     const c = ctxRef.current;
     if (!c) return;
     const [x, y, z] = cursor;
     c.cross.geometry.dispose();
     c.cross.geometry = new BufferGeometry().setFromPoints([
-      new Vector3(0, vol.Y - y - 0.5, z + 0.5),
-      new Vector3(vol.X, vol.Y - y - 0.5, z + 0.5),
+      new Vector3(0, y + 0.5, z + 0.5),
+      new Vector3(vol.X, y + 0.5, z + 0.5),
       new Vector3(x + 0.5, 0, z + 0.5),
       new Vector3(x + 0.5, vol.Y, z + 0.5),
-      new Vector3(x + 0.5, vol.Y - y - 0.5, 0),
-      new Vector3(x + 0.5, vol.Y - y - 0.5, vol.Z),
+      new Vector3(x + 0.5, y + 0.5, 0),
+      new Vector3(x + 0.5, y + 0.5, vol.Z),
     ]);
   }, [cursor, vol.X, vol.Y, vol.Z]);
 
-  /**
-   * 射線命中 → 體素與它朝外的法線。面朝相機那一側是空的（不然射線會先打到它），
-   * 所以取法線指向相機的那個方向反推；兩側相鄰的面重疊時也不會選錯。
-   * 剖面貼圖也能點（onCap = true），但不能拖。
-   */
-  const rayAt = (clientX: number, clientY: number) => {
-    const c = ctxRef.current!;
-    const r = hostRef.current!.getBoundingClientRect();
-    const ndc = new Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
-    const ray = new Raycaster();
-    ray.setFromCamera(ndc, c.camera);
-    return ray;
-  };
-  /** 一個三角形命中 → 它貼著的實心體素與外法線（面朝相機那一側是空的）。 */
-  const voxelOf = (h: { point: Vector3; face?: { normal: Vector3 } | null }) => {
-    const c = ctxRef.current!;
-    if (!h.face) return null;
-    const pt = c.mesh.worldToLocal(h.point.clone());
-    const eye = c.mesh.worldToLocal(c.camera.position.clone()).sub(pt);
-    const f = h.face.normal;
-    const facing = f.x * eye.x + f.y * eye.y + f.z * eye.z >= 0 ? 1 : -1;
-    const n: Vec3 = [f.x * facing, f.y * facing, f.z * facing];
-    const point: Vec3 = [pt.x, pt.y, pt.z];
-    const solid = (i: number) => i >= 0 && vol.data[i] !== 0 && !hidden.has(vol.data[i]);
-    const a = voxelFromHit(vol, point, n);
-    if (solid(a)) return { p: a, n, point, onCap: false, world: h.point };
-    const back: Vec3 = [-n[0], -n[1], -n[2]];
-    const b = voxelFromHit(vol, point, back);
-    return solid(b) ? { p: b, n: back, point, onCap: false, world: h.point } : null;
-  };
-  const hit = (clientX: number, clientY: number) => {
+  /** 螢幕上一點的射線（前端座標：y 向下）。 */
+  const frontRay = (clientX: number, clientY: number): { origin: Vec3; dir: Vec3 } | null => {
     const c = ctxRef.current;
-    if (!c || !c.parts.size) return null;
-    // 由近到遠（plan v15 B4）：最近的一個就好
-    const h: Intersection | undefined = pickOrdered(rayAt(clientX, clientY), c.parts.values(), true)[0];
-    return h ? voxelOf(h) : null;
+    const host = hostRef.current;
+    if (!c || !host) return null;
+    const r = host.getBoundingClientRect();
+    const rc = new Raycaster();
+    rc.setFromCamera(new Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), c.camera);
+    const o = rc.ray.origin;
+    const d = rc.ray.direction;
+    return { origin: [o.x, volRef.current.Y - o.y, o.z], dir: [d.x, -d.y, d.z] };
   };
-  hitRef.current = (x, y) => hit(x, y);
-  /** 沿射線由近到遠經過的結構（key 與各自第一個體素），最多 8 個；被擋住的也能選。 */
-  const hitsAlong = (clientX: number, clientY: number): { key: string; p: number }[] => {
-    const c = ctxRef.current;
-    if (!c || !c.parts.size) return [];
-    const ray = rayAt(clientX, clientY);
-    ray.firstHitOnly = false;
-    const L = state.L;
-    const out: { key: string; p: number }[] = [];
-    const seen = new Set<string>();
-    // 由近到遠逐個吐出（plan v15 B4）：湊滿 8 個結構就 break，後面的 chunk 不必算
-    for (const h of pickAlong(ray, c.parts.values())) {
-      const v = voxelOf(h);
-      if (!v) continue;
-      const l = L.labels[v.p];
-      if (l < 0) continue;
-      const key = L.comps[l].key;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ key, p: v.p });
-      if (out.length >= 8) break;
+  /** 沿射線由近到遠經過的結構（擁有者算；被擋住的也能選）。 */
+  const pickAt = async (clientX: number, clientY: number, max = 8) => {
+    const r = frontRay(clientX, clientY);
+    if (!r) return [];
+    try {
+      return await client.pick(r, max);
+    } catch {
+      return [];
     }
-    return out;
-  };
-  /** 這個體素屬於哪個結構（hover 標籤用）。 */
-  const compAt = (p: number) => {
-    const l = state.L.labels[p];
-    return l >= 0 ? state.L.comps[l] : null;
   };
 
-  /** 面上的兩個切線軸（體素座標）。 */
-  const tangents = (dir: Vec3): [Vec3, Vec3] => {
-    const a = axisOf(dir);
-    return a === 0 ? [[0, 1, 0], [0, 0, 1]] : a === 1 ? [[1, 0, 0], [0, 0, 1]] : [[1, 0, 0], [0, 1, 0]];
-  };
-
-  /** 滑過未選取結構：bbox 細框。 */
   const showHoverBox = (b: BBox | null) => {
     const c = ctxRef.current;
     if (!c) return;
@@ -1277,26 +1054,23 @@ export function View3D({
     }
     c.hoverBox.geometry.dispose();
     c.hoverBox.geometry = boxEdges(b);
-    c.hoverBox.position.set((b.x0 + b.x1 + 1) / 2, vol.Y - (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
+    c.hoverBox.position.set((b.x0 + b.x1 + 1) / 2, (b.y0 + b.y1 + 1) / 2, (b.z0 + b.z1 + 1) / 2);
     c.hoverBox.visible = true;
   };
-
-  /** 游標旁的提示位置（相對畫布）。 */
   const tipPos = (clientX: number, clientY: number) => {
     const r = hostRef.current!.getBoundingClientRect();
     return { x: Math.min(clientX - r.left + 16, r.width - 160), y: Math.min(clientY - r.top + 18, r.height - 28) };
   };
-  /** 拖箭頭結束或取消：恢復 controls 與解析度、收掉提示；keep＝這一步會套用，預覽留著等正式結果。 */
-  const endDrag = (keep = false) => {
+  const endDrag = () => {
     const c = ctxRef.current;
     if (!c) return;
     c.controls.enabled = true;
     lowResRef.current(false);
     setDragTip(null);
-    if (!keep) onPreview(null);
+    onPreview(null);
   };
 
-  // 拖拉中按 Esc：丟掉這一次，不清選取（capture 搶在其他 Esc 處理前）
+  // 拖拉中按 Esc：丟掉這一次，不清選取
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || !hdRef.current) return;
@@ -1309,72 +1083,67 @@ export function View3D({
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 網格重畫中游標改成等待
   useEffect(() => {
-    if (hostRef.current && (meshing || busy)) hostRef.current.style.cursor = 'progress';
+    if (hostRef.current && busy) hostRef.current.style.cursor = 'progress';
     else if (hostRef.current && hostRef.current.style.cursor === 'progress') hostRef.current.style.cursor = 'default';
-  }, [meshing, busy]);
+  }, [busy]);
 
   const hoverAt = useRef(0);
+  const hoverSeq = useRef(0);
   const rightRef = useRef<{ x: number; y: number } | null>(null);
+  const compsRef = useRef(comps);
+  compsRef.current = comps;
+  const selRef = useRef(sel);
+  selRef.current = sel;
 
   /** 點選：同一處短時間內再點＝沿射線選下一個；點背景延後清選取（雙擊回全貌不該順便清掉）。 */
-  const pick = (e: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
-    const mode = selectModeOf(e);
-    const h = hit(e.clientX, e.clientY);
-    const along = hitsAlong(e.clientX, e.clientY);
+  const pick = async (e: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    const m = selectModeOf(e);
+    const along = await pickAt(e.clientX, e.clientY);
     const keys = along.map((a) => a.key);
     const now = performance.now();
     const prev = lastClick.current;
     let i = 0;
-    if (
-      along.length > 1 &&
-      prev &&
-      now - prev.at < RECLICK_MS &&
-      Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < RECLICK_PX &&
-      prev.along.join('|') === keys.join('|')
-    )
-      i = (prev.i + 1) % along.length;
+    if (along.length > 1 && prev && now - prev.at < RECLICK_MS && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < RECLICK_PX && prev.along.join('|') === keys.join('|')) i = (prev.i + 1) % along.length;
     lastClick.current = { x: e.clientX, y: e.clientY, at: now, along: keys, i };
     if (along.length) {
-      onPick(along[i].p, mode);
+      onPick(along[i].key, along[i].cell, m);
       return;
     }
-    if (h) {
-      onPick(h.p, mode);
-      return;
-    }
-    if (mode !== 'set') return;
+    if (m !== 'set') return;
     if (bgTimer.current) clearTimeout(bgTimer.current);
     bgTimer.current = setTimeout(() => {
       bgTimer.current = null;
-      onPick(null, 'set');
+      onPick(null, null, 'set');
     }, 250);
   };
 
-  /** 1 格法線、1 格切線投影到螢幕的像素位移（判斷正對面、估每格像素）。 */
+  /** 1 格法線、1 格切線投影到螢幕的像素位移（前端座標的點）。 */
   const screenVectors = (point: Vec3, n: Vec3) => {
     const c = ctxRef.current!;
     const r = hostRef.current!.getBoundingClientRect();
-    const screen = (v: Vector3) => {
-      const q = c.mesh.localToWorld(v).project(c.camera);
+    const Y = volRef.current.Y;
+    const screen = (v: Vec3) => {
+      const q = new Vector3(v[0], Y - v[1], v[2]).project(c.camera);
       return [((q.x + 1) / 2) * r.width, ((1 - q.y) / 2) * r.height];
     };
-    const a = screen(new Vector3(...point));
-    const b = screen(new Vector3(point[0] + n[0], point[1] + n[1], point[2] + n[2]));
-    const [tu] = tangents(n);
-    const t = screen(new Vector3(point[0] + tu[0], point[1] + tu[1], point[2] + tu[2]));
+    const a = screen(point);
+    const b = screen([point[0] + n[0], point[1] + n[1], point[2] + n[2]]);
+    const ax = axisOf(n);
+    const tu: Vec3 = ax === 0 ? [0, 1, 0] : [1, 0, 0];
+    const t = screen([point[0] + tu[0], point[1] + tu[1], point[2] + tu[2]]);
     return { vx: b[0] - a[0], vy: b[1] - a[1], pxPerVoxel: Math.max(1, Math.hypot(t[0] - a[0], t[1] - a[1])) };
   };
   const clearHover = () => {
+    hoverSeq.current++;
     showHoverBox(null);
     setHoverTag(null);
     onHover(null);
   };
 
-  // 按下（capture 階段的原生事件，見掛載時的註解）：決定是點選、轉視角還是筆刷
   downHandler.current = (e: PointerEvent) => {
     const c = ctxRef.current;
     const host = hostRef.current;
@@ -1386,30 +1155,24 @@ export function View3D({
     }
     if (e.button !== 0) return;
     downRef.current = { x: e.clientX, y: e.clientY, button: 0 };
-    // 不是編輯就是轉視角：旋轉中心先放到游標下（plan v10 §4.1）
     const rotate = () => camRef.current?.pivotAt(e.clientX, e.clientY);
-    // 沒有箭頭、Alt、計算中、重畫中、看改前：一律轉視角（還是可以點選）
     const t = toolRef.current;
-    if (!t || e.altKey || busyRef.current || meshingRef.current || mode === 'orig') return rotate();
-    {
-      // 按在把手上才是編輯（plan v10 §4.5）；其他地方一律轉視角
-      const hh = handleAt(e.clientX, e.clientY);
-      if (!hh) return rotate();
-      const bb = bboxRef.current;
-      const ext = bb ? [bb.x1 - bb.x0 + 1, bb.y1 - bb.y0 + 1, bb.z1 - bb.z0 + 1] : [32, 32, 32];
-      const sv = screenVectors(hh.pos, hh.dir);
-      const ax = axisOf(hh.dir);
-      const max = Math.min([vol.X, vol.Y, vol.Z][ax], Math.max(32, ext[ax]));
-      hdRef.current = { h: hh, sx: e.clientX, sy: e.clientY, vx: sv.vx, vy: sv.vy, ppv: sv.pxPerVoxel, max, v: 0, armed: false };
-      hdSent.current = 0;
-      c.controls.enabled = false;
-      setHoverTag(null);
-      setDragTip({ text: handleTip(hh, 0), ...tipPos(e.clientX, e.clientY) });
-      host.setPointerCapture(e.pointerId);
-      kick();
-      return;
-    }
-    rotate();
+    if (!t || e.altKey || busyRef.current || modeRef.current === 'orig') return rotate();
+    const hh = handleAt(e.clientX, e.clientY);
+    if (!hh) return rotate();
+    const bb = bboxRef.current;
+    const ext = bb ? [bb.x1 - bb.x0 + 1, bb.y1 - bb.y0 + 1, bb.z1 - bb.z0 + 1] : [32, 32, 32];
+    const sv = screenVectors(hh.pos, hh.dir);
+    const ax = axisOf(hh.dir);
+    const v = volRef.current;
+    const max = Math.min([v.X, v.Y, v.Z][ax], Math.max(32, ext[ax]));
+    hdRef.current = { h: hh, sx: e.clientX, sy: e.clientY, vx: sv.vx, vy: sv.vy, ppv: sv.pxPerVoxel, max, v: 0, armed: false };
+    hdSent.current = 0;
+    c.controls.enabled = false;
+    setHoverTag(null);
+    setDragTip({ text: handleTip(hh, 0), ...tipPos(e.clientX, e.clientY) });
+    host.setPointerCapture(e.pointerId);
+    kick();
   };
 
   return (
@@ -1424,9 +1187,7 @@ export function View3D({
             hd.armed = true;
             lowResRef.current(true);
           }
-          const dx = e.clientX - hd.sx;
-          const dy = e.clientY - hd.sy;
-          const v = faceSteps(dx, dy, hd.vx, hd.vy, hd.ppv, hd.max);
+          const v = faceSteps(e.clientX - hd.sx, e.clientY - hd.sy, hd.vx, hd.vy, hd.ppv, hd.max);
           if (v !== hd.v) {
             hd.v = v;
             if (!hdRaf.current)
@@ -1435,9 +1196,7 @@ export function View3D({
                 const cur = hdRef.current;
                 if (!cur || cur.v === hdSent.current) return;
                 hdSent.current = cur.v;
-                const op = handleOpOf(cur);
-                if (op) onPreview(op);
-                else onPreview(null);
+                onPreview(handleOpOf(cur));
               });
           }
           setDragTip({ text: handleTip(hd.h, hd.v), ...tipPos(e.clientX, e.clientY) });
@@ -1448,12 +1207,11 @@ export function View3D({
         if (now - hoverAt.current < 80) return;
         hoverAt.current = now;
         const host = hostRef.current!;
-        if (mode === 'orig' || meshingRef.current || busyRef.current) {
+        if (modeRef.current === 'orig' || busyRef.current) {
           clearHover();
           return;
         }
         const pos = tipPos(e.clientX, e.clientY);
-        // 把手模式：滑到把手上亮起、游標變抓手
         if (toolRef.current === 'handles') {
           const hh = handleAt(e.clientX, e.clientY);
           if (hh !== hoverHandle.current) {
@@ -1461,6 +1219,7 @@ export function View3D({
             kick();
           }
           if (hh) {
+            hoverSeq.current++;
             showHoverBox(null);
             host.style.cursor = 'grab';
             setHoverTag({ text: faceTag(hh), ...pos });
@@ -1468,32 +1227,27 @@ export function View3D({
             return;
           }
         }
-        const h = hit(e.clientX, e.clientY);
-        const comp = h ? compAt(h.p) : null;
-        const selected = !!h && !!selRef.current?.[h.p];
-        showHoverBox(comp ? comp.bbox : null);
-        host.style.cursor = comp && !selected ? 'pointer' : 'default';
-        setHoverTag(comp && !selected ? { text: comp.label, ...pos } : null);
-        onHover(
-          comp
-            ? selected
-              ? toolRef.current
-                ? `${comp.label}：拖箭頭＝改；其他地方拖＝轉視角`
-                : `${comp.label}：拖拉轉視角`
-              : `點一下選取 ${comp.label}；同一處再點一次＝選它後面的結構；Shift 多選同材質`
-            : null,
-        );
+        // 滑過的結構：問擁有者（非同步；過期的回答丟掉）
+        const seq = ++hoverSeq.current;
+        void pickAt(e.clientX, e.clientY, 1).then((hits) => {
+          if (seq !== hoverSeq.current || hdRef.current) return;
+          const comp = hits[0] ? compsRef.current.get(hits[0].key) : undefined;
+          const selected = !!comp && selRef.current.has(comp.key);
+          showHoverBox(comp ? comp.bbox : null);
+          host.style.cursor = comp && !selected ? 'pointer' : 'default';
+          setHoverTag(comp && !selected ? { text: comp.label, ...pos } : null);
+          onHover(comp ? (selected ? (toolRef.current ? `${comp.label}：拖箭頭＝改；其他地方拖＝轉視角` : `${comp.label}：拖拉轉視角`) : `點一下選取 ${comp.label}；同一處再點一次＝選它後面的結構；Shift 多選同材質`) : null);
+          kick();
+        });
       }}
       onPointerUp={(e) => {
         const c = ctxRef.current;
         const down = downRef.current;
         const hd = hdRef.current;
-        // 拖箭頭結束：恢復靜止時的 pixelRatio（沒降過就什麼都不做）
         lowResRef.current(false);
         downRef.current = null;
         hdRef.current = null;
         if (hd && c) {
-          // 還沒算的那一幀不必算了：放開直接用最後的 v 產生 Op（等於 flush）
           cancelHdRaf();
           hdSent.current = null;
           c.controls.enabled = true;
@@ -1501,7 +1255,6 @@ export function View3D({
           kick();
           const op = hd.armed ? handleOpOf(hd) : null;
           if (op) {
-            // 預覽留著等正式結果
             onCommit?.(op);
             return;
           }
@@ -1509,22 +1262,17 @@ export function View3D({
           return;
         }
         if (!c || !down) return;
-        const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-        // 右鍵拖＝平移（沒有右鍵選單）
         if (down.button === 2 || e.button !== 0) return;
-        if (moved > 4) return;
-        pick(e);
+        if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+        void pick(e);
       }}
       onDoubleClick={(e) => {
-        const c = ctxRef.current;
-        if (!c) return;
         if (bgTimer.current) {
           clearTimeout(bgTimer.current);
           bgTimer.current = null;
         }
-        const h = hit(e.clientX, e.clientY);
-        // 雙擊模型：對準點到的地方（有動畫）；雙擊空白：回全貌
-        if (h) camRef.current?.lookAtPoint(h.world);
+        const h = hitRef.current(e.clientX, e.clientY);
+        if (h) camRef.current?.lookAtPoint(h);
         else handle.current?.setView('home');
       }}
       onPointerLeave={() => {
@@ -1537,30 +1285,14 @@ export function View3D({
       onPointerUpCapture={(e) => {
         const r = rightRef.current;
         rightRef.current = null;
-        // 右鍵點一下（沒拖＝不是平移視角）：在點到的結構上開選單
         if (!r || e.button !== 2 || !onContext || Math.hypot(e.clientX - r.x, e.clientY - r.y) > 4) return;
-        // 拾取用的加速結構是分次建的：第一次可能還沒好，隔一下再試幾次
         const { clientX: x, clientY: y } = e;
-        const tryHit = (left: number) => {
-          beginPickEvent();
-          const h = hit(x, y);
-          if (h) onContext(h.p, x, y);
-          else if (left > 0) setTimeout(() => tryHit(left - 1), 60);
-        };
-        tryHit(5);
+        void pickAt(x, y, 1).then((hits) => {
+          if (hits[0]) onContext(hits[0].key, x, y);
+        });
       }}
     >
-      <svg
-        ref={gizmoRef}
-        className="gizmo"
-        width="72"
-        height="72"
-        viewBox="0 0 72 72"
-        aria-hidden="true"
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-      >
+      <svg ref={gizmoRef} className="gizmo" width="72" height="72" viewBox="0 0 72 72" aria-hidden="true" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
         {(['x', 'y', 'z'] as Axis[]).map((a) => (
           <g key={a} onClick={() => handle.current?.setView(a === 'z' ? 'front' : a === 'y' ? 'top' : 'side')} style={{ cursor: 'pointer' }}>
             <line data-axis-line={a} x1={36} y1={36} x2={36} y2={36} stroke={AXIS_RGB[a]} strokeWidth={2} strokeLinecap="round" />
@@ -1584,10 +1316,10 @@ export function View3D({
   );
 }
 
-/** 3D 角落的膠囊：計算中／更新 3D 中（有進度就印幾塊）。 */
+/** 3D 角落的膠囊：計算中／更新 3D 中。 */
 function MeshBusy({ busy }: { busy?: boolean }) {
   const p = progressWords(useProgress());
-  const text = busy ? (p?.text ?? '計算中…') : p && (p.phase === 'chunks' || p.phase === 'layer') ? p.text : '更新 3D 中…';
+  const text = busy ? (p?.text ?? '計算中…') : '更新 3D 中…';
   return (
     <div className="mesh-busy" role="status">
       {text}
@@ -1595,79 +1327,50 @@ function MeshBusy({ busy }: { busy?: boolean }) {
   );
 }
 
-/**
- * 切面：XY 正面（axis z）、XZ 上視（axis y）、YZ 側面（axis x）。
- * ImageData 逐像素填色；差異只描邊；z 套用範圍畫藍色虛線框。
- */
+/** 切面：XY 正面（axis z）、XZ 上視（axis y）、YZ 側面（axis x）。資料是擁有者回來的 SliceData。 */
 export function SliceView({
+  data,
   vol,
   axis,
   at,
   materials,
-  hidden,
-  selMask,
   cursor,
-  scope,
-  diff,
-  preview,
   onPick,
   onContext,
   onStep,
   onHover,
-  box,
 }: {
-  vol: Volume;
+  data: SliceData | null;
+  vol: Dims;
   axis: Axis;
   at: number;
   materials: Material[];
-  hidden: Set<number>;
-  selMask: Uint8Array | null;
-  /** 只看切面上這一塊（含端點；並排比較自動放大到差異外框，plan v11 §4.4）；省略＝整片。 */
-  box?: { u0: number; v0: number; u1: number; v1: number } | null;
   cursor: Vec3;
-  /** 範圍；沿別的軸時在切面上畫藍色虛線框（null = 不畫）。 */
-  scope: Scope | null;
-  diff: Uint8Array | null;
-  /** 即時預覽蓋在切面上（index 只在它根據的陣列還是這份時才傳）。 */
-  preview?: Preview | null;
   onPick: (p: Vec3, mode: SelectMode) => void;
-  /** 右鍵在某一格上。 */
   onContext?: (p: Vec3, x: number, y: number) => void;
   onStep: (delta: number) => void;
   onHover?: (p: Vec3 | null) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [W, H] = axis === 'z' ? [vol.X, vol.Y] : axis === 'y' ? [vol.X, vol.Z] : [vol.Z, vol.Y];
-  const rgb = useMemo(() => {
-    const m = new Map<number, Vec3>();
-    materials.forEach((x) => m.set(x.id, hexToRgb(x.color)));
-    return m;
-  }, [materials]);
+  const [W, H] = sliceSize(vol, axis);
   const toVoxel = (u: number, v: number): Vec3 => (axis === 'z' ? [u, v, at] : axis === 'y' ? [u, at, v] : [at, v, u]);
 
-  // 底圖不看預覽（plan v9 P9）：拖拉中只重畫預覽層那一塊
   useEffect(() => {
-    drawSlice(canvasRef.current!, vol, axis, at, rgb, hidden, selMask, diff, null);
-  }, [vol, axis, at, rgb, hidden, selMask, diff, W, H]);
+    drawSlice(canvasRef.current!, data, axis, vol, materials);
+  }, [data, axis, vol, materials]);
 
   const imgRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: W, h: H });
-  const bu0 = box?.u0 ?? 0;
-  const bv0 = box?.v0 ?? 0;
-  const BW = box ? box.u1 - box.u0 + 1 : W;
-  const BH = box ? box.v1 - box.v0 + 1 : H;
-
   useEffect(() => {
     const ro = new ResizeObserver(([e]) => {
-      const s = Math.min(e.contentRect.width / BW, e.contentRect.height / BH);
-      setSize({ w: Math.floor(BW * s), h: Math.floor(BH * s) });
+      const s = Math.min(e.contentRect.width / W, e.contentRect.height / H);
+      setSize({ w: Math.floor(W * s), h: Math.floor(H * s) });
     });
     ro.observe(fitRef.current!);
     return () => ro.disconnect();
-  }, [BW, BH]);
+  }, [W, H]);
 
-  // 滾輪換片（plan v15 B7）：onStep 經 useEvent，listener 只掛一次
   const step = useEvent(onStep);
   useEffect(() => {
     const el = imgRef.current!;
@@ -1681,8 +1384,8 @@ export function SliceView({
 
   const uvOf = (e: { clientX: number; clientY: number; currentTarget: HTMLElement }) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const u = Math.floor(bu0 + ((e.clientX - r.left) / r.width) * BW);
-    const v = Math.floor(bv0 + ((e.clientY - r.top) / r.height) * BH);
+    const u = Math.floor(((e.clientX - r.left) / r.width) * W);
+    const v = Math.floor(((e.clientY - r.top) / r.height) * H);
     return u >= 0 && v >= 0 && u < W && v < H ? toVoxel(u, v) : null;
   };
 
@@ -1691,7 +1394,7 @@ export function SliceView({
       <div
         className="slice-img"
         ref={imgRef}
-        style={{ width: size.w, height: size.h, ...(box ? { overflow: 'hidden' } : {}) }}
+        style={{ width: size.w, height: size.h }}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           const p = uvOf(e);
@@ -1705,10 +1408,9 @@ export function SliceView({
         onPointerMove={(e) => onHover?.(uvOf(e))}
         onPointerLeave={() => onHover?.(null)}
       >
-        <div style={box ? { position: 'absolute', width: `${(W / BW) * 100}%`, height: `${(H / BH) * 100}%`, left: `${(-bu0 / BW) * 100}%`, top: `${(-bv0 / BH) * 100}%` } : { position: 'absolute', inset: 0 }}>
-        <canvas ref={canvasRef} style={{ width: '100%', height: '100%', imageRendering: 'pixelated', display: 'block' }} />
-        <SlicePreviewLayer vol={vol} axis={axis} at={at} W={W} H={H} preview={preview} selMask={selMask} rgb={rgb} hidden={hidden} />
-        <SliceOverlay vol={vol} axis={axis} W={W} H={H} cursor={cursor} scope={scope} />
+        <div style={{ position: 'absolute', inset: 0 }}>
+          <canvas ref={canvasRef} style={{ width: '100%', height: '100%', imageRendering: 'pixelated', display: 'block' }} />
+          <SliceOverlay axis={axis} W={W} H={H} cursor={cursor} />
         </div>
       </div>
     </div>

@@ -76,6 +76,8 @@ export class Owner {
   private published = new Map<string, Comp>();
   private session: PreviewSession | null = null;
   private previewSeq = 0;
+  /** 預覽提交了，預覽的網格等 main 重建完再拿掉。 */
+  private lingering = false;
   /** 原始檔案（匯出用）。 */
   file: ArrayBuffer | null = null;
 
@@ -210,6 +212,16 @@ export class Owner {
       case 'previewCancel':
         this.endPreview();
         return null;
+      case 'rename': {
+        const q = p as { id: number; name: string };
+        const old = this.names.get(q.id) ?? `材質 ${q.id}`;
+        this.names.set(q.id, q.name);
+        this.doc.st.rename(q.id, old, q.name);
+        // 原始的結構（「改了哪些」用）也跟著換
+        for (const s of this.doc.baseSnap?.infos ?? []) if (s.comp.mat === q.id && s.comp.label.startsWith(old)) s.comp = { ...s.comp, label: q.name + s.comp.label.slice(old.length) };
+        this.publishStructs(false);
+        return null;
+      }
     }
     throw new Error(`未知的請求 ${r.type}`);
   }
@@ -350,7 +362,10 @@ export class Owner {
       const s = this.session;
       if (!s || !s.valid) throw new Error('stale');
       res = s.commit();
-      this.endPreview();
+      // 預覽的網格留到 main 圖層重建完才拿掉（不會先閃回舊的）
+      this.session = null;
+      this.lingering = true;
+      if (!res.changed) this.endPreview();
     } else if (op.kind === 'material') {
       this.endPreview();
       res = this.doc.material(op.keys, op.m);
@@ -410,6 +425,7 @@ export class Owner {
   }
 
   private endPreview() {
+    this.lingering = false;
     if (!this.session && !this.present.preview.size && !this.want.preview.size) return;
     this.session = null;
     for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
@@ -577,6 +593,10 @@ export class Owner {
     this.needFinal[layer] = false;
     this.outbox[layer] = { chunks: [], removed: [] };
     this.emit({ event: 'meshes', version: this.doc.version, layer, chunks: o.chunks, removed: o.removed, final });
+    if (layer === 'main' && final && this.lingering && !this.session) {
+      this.lingering = false;
+      for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
+    }
   }
 
   /** 準備一個網格塊的輸入（輪到它時才做：讀的是最新提交的資料）。 */

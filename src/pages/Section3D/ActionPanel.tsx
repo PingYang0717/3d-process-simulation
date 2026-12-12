@@ -1,13 +1,11 @@
 // 右欄上半（plan v17 §5.1、§5.3、§5.5）：兩個動作、哪一面、兩顆動作鈕、每次 n 格、這一步會帶動誰、試算的說明。換材質在右鍵選單。
 import { useEffect, useState } from 'react';
-import { Button, InputNumber, Tooltip, Typography } from 'antd';
-import type { Comp } from '../../volume/volume';
-import type { Block } from '../../volume/kernel';
+import { Button, InputNumber, Typography } from 'antd';
+import type { Comp } from './model';
 import { Swatch } from '../../ui/Swatch';
 import { type Editor, STEP_MAX, type Tool } from './editor';
-import { FACES, type FaceName, blockText, faceOf, limitText, namesOf, nmText } from './stepWords';
+import { FACES, type FaceName, faceOf, namesOf, nmText } from './stepWords';
 import type { OpenCtx } from './CtxMenu';
-import { PROBE_DIRS, type Room } from '../../volume/probe';
 
 const { Text } = Typography;
 
@@ -28,11 +26,6 @@ export function ActionPanel({ ed, peek, onCtx }: { ed: Editor; peek: boolean; on
   const same = ed.selMat === null ? 0 : ed.comps.filter((c) => c.mat === ed.selMat).length;
   const n = ed.stepN;
   const p = ed.probe;
-  const who = (b: Block | null | undefined) => (b?.at !== undefined && ed.L.labels[b.at] >= 0 ? ed.L.comps[ed.L.labels[b.at]]?.label : undefined);
-  const why = (b: Block | null | undefined) => blockText(b ?? null, ed.matName, who(b));
-  const room = (r: Room | undefined) => (r ? r.n : Infinity);
-  const outN = room(p?.out);
-  const inN = room(p?.in);
   const working = !!ed.busy;
   // 試算超過 300 ms 還沒回來：寫「計算中…」（plan v17 §9；結果回來之前按鈕照常可按，真正套用時 Worker 仍會擋）
   const waiting = sel && !peek && !p;
@@ -55,11 +48,9 @@ export function ActionPanel({ ed, peek, onCtx }: { ed: Editor; peek: boolean; on
       else rows.push({ comps: [c] });
     }
   const lines: { text: string; warn?: boolean }[] = [];
-  if (p && sel && ed.tool === 'push' && p.out) {
-    const o = p.out;
-    lines.push(o.n ? { text: `最多可外推 ${o.n}${o.more ? '＋' : ''} 格${o.stop ? `（${limitText(o.stop, ed.matName, who(o.stop))}）` : ''}` } : { text: `不能外推：${why(o.stop)}`, warn: true });
-    if (p.vanishAt) lines.push({ text: p.in?.n ? `最多可內縮 ${p.in.n} 格（再多 ${ed.selName} 就會整個消失，會先問你）` : `再內縮 ${ed.selName} 就會整個消失（會先問你）`, warn: true });
-  }
+  // 簡化版（plan v24 §3.6）：不算「最多幾格」；只提醒內縮幾格會讓選到的結構整個消失
+  if (p && sel && ed.tool === 'push' && p.vanishAt)
+    lines.push({ text: p.vanishAt > 1 ? `內縮 ${p.vanishAt} 格 ${ed.selName} 就會整個消失（會先問你）` : `再內縮 ${ed.selName} 就會整個消失（會先問你）`, warn: true });
   return (
     <div className={'panel' + (off ? ' off' : '')} data-testid="action-panel">
       <div className="sec-title">
@@ -94,16 +85,12 @@ export function ActionPanel({ ed, peek, onCtx }: { ed: Editor; peek: boolean; on
             </div>
           </div>
           <div className="row two">
-            <Tooltip title={!off && inN === 0 ? why(p?.in?.stop) : ''}>
-              <Button block disabled={off || working || (inN === 0 && !p?.vanishAt)} onClick={() => ed.push(ed.face, -n)} data-testid="shrink">
-                {ed.face}面內縮 {n} 格<Kbd>－</Kbd>
-              </Button>
-            </Tooltip>
-            <Tooltip title={!off && outN === 0 ? why(p?.out?.stop) : ''}>
-              <Button type="primary" block disabled={off || working || outN === 0} onClick={() => ed.push(ed.face, n)} data-testid="grow">
-                {ed.face}面外推 {n} 格<Kbd>＋</Kbd>
-              </Button>
-            </Tooltip>
+            <Button block disabled={off || working} onClick={() => ed.push(ed.face, -n)} data-testid="shrink">
+              {ed.face}面內縮 {n} 格<Kbd>－</Kbd>
+            </Button>
+            <Button type="primary" block disabled={off || working} onClick={() => ed.push(ed.face, n)} data-testid="grow">
+              {ed.face}面外推 {n} 格<Kbd>＋</Kbd>
+            </Button>
           </div>
         </>
       )}
@@ -112,18 +99,12 @@ export function ActionPanel({ ed, peek, onCtx }: { ed: Editor; peek: boolean; on
         <div className="row">
           <div className="lbl">往哪邊搬（按一下搬一次，或在 3D 上拖箭頭）</div>
           <div className="dpad">
-            {DPAD.map((f) => {
-              const r = p?.dirs?.[PROBE_DIRS.findIndex((d) => d.join() === faceOf(f).d.join())];
-              const blocked = !!r && r.n === 0;
-              return (
-                <Tooltip key={f} title={off ? '' : blocked ? why(r!.stop) : r ? `最多 ${r.n}${r.more ? '＋' : ''} 格` : ''}>
-                  <button type="button" disabled={off || working || blocked} onClick={() => ed.move(f, n)}>
-                    {f}
-                    <Kbd>{faceOf(f).cap}</Kbd>
-                  </button>
-                </Tooltip>
-              );
-            })}
+            {DPAD.map((f) => (
+              <button key={f} type="button" disabled={off || working} onClick={() => ed.move(f, n)}>
+                {f}
+                <Kbd>{faceOf(f).cap}</Kbd>
+              </button>
+            ))}
           </div>
         </div>
       )}

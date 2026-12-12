@@ -1,6 +1,6 @@
 // 「改了哪些」：目前和原始比，哪些結構不一樣、差在哪裡（狀態，不是一步一步的歷程；復原之後自然就少一行）。
-import type { BBox, Comp } from '../../volume/volume';
-import type { EditState } from '../../volume/ops';
+import type { StructureChange } from '../../core/client';
+import type { BBox, Comp } from './model';
 import { type FaceName, nmText } from './stepWords';
 
 export interface ChangeRow {
@@ -43,32 +43,8 @@ function describe(o: Comp | undefined, c: Comp, matName: (id: number) => string,
   return parts.join('、');
 }
 
-export function changesOf(
-  orig: EditState,
-  cur: EditState,
-  diff: Uint8Array | null,
-  touch: BBox | null,
-  matName: (id: number) => string,
-  nmPerVoxel: number,
-): ChangeRow[] {
-  if (!diff || !touch || cur === orig) return [];
-  const { X, Y } = cur.vol;
-  const cl = cur.L.labels;
-  const ol = orig.L.labels;
-  const cc = cur.L.comps;
-  const oc = orig.L.comps;
-  const nCur = new Int32Array(cc.length);
-  const nOrig = new Int32Array(oc.length);
-  for (let z = touch.z0; z <= touch.z1; z++)
-    for (let y = touch.y0; y <= touch.y1; y++)
-      for (let i = (z * Y + y) * X + touch.x0, e = i + touch.x1 - touch.x0; i <= e; i++) {
-        if (!diff[i]) continue;
-        const a = cl[i];
-        const b = ol[i];
-        if (a >= 0) nCur[a]++;
-        if (b >= 0 && (a < 0 || cc[a].key !== oc[b].key)) nOrig[b]++;
-      }
-  const origIdx = new Map(oc.map((c, i) => [c.key, i]));
+/** 擁有者回來的「改了哪些」（每個結構：目前的、原始的、差幾格）組成一行一行的文字；同材質、同一種改動的合成一行。 */
+export function changeRows(list: StructureChange[], matName: (id: number) => string, nmPerVoxel: number): ChangeRow[] {
   const rows = new Map<string, ChangeRow>();
   const add = (c: Comp, text: string, voxels: number, gone: boolean) => {
     const k = `${c.mat}|${gone ? 1 : 0}|${text}`;
@@ -78,33 +54,9 @@ export function changesOf(
       r.voxels += voxels;
     } else rows.set(k, { mat: c.mat, comps: [c], text, voxels, gone });
   };
-  // 整個搬走的結構和原來的位置不重疊，key 會換新的：把「不見的」和「新出現的」配回同一個（同材質、同體素數、同外框大小；
-  // 配不到而那個材質剛好各只有一個，也算同一個）
-  const alive = new Set(cc.map((c) => c.key));
-  const gone = oc.flatMap((o, i) => (o.mat !== 0 && !alive.has(o.key) ? [i] : []));
-  const fresh = cc.flatMap((c, i) => (c.mat !== 0 && !origIdx.has(c.key) ? [i] : []));
-  const dims = (b: BBox) => `${b.x1 - b.x0},${b.y1 - b.y0},${b.z1 - b.z0}`;
-  const pair = new Map<number, number>();
-  const used = new Set<number>();
-  for (const ci of fresh) {
-    const c = cc[ci];
-    const oi = gone.find((g) => !used.has(g) && oc[g].mat === c.mat && oc[g].count === c.count && dims(oc[g].bbox) === dims(c.bbox));
-    if (oi !== undefined) (pair.set(ci, oi), used.add(oi));
+  for (const ch of list) {
+    if (ch.cur) add(ch.cur, describe(ch.orig ?? undefined, ch.cur, matName, nmPerVoxel), ch.voxels, false);
+    else if (ch.orig) add(ch.orig, '已經消失', ch.voxels, true);
   }
-  for (const ci of fresh) {
-    if (pair.has(ci)) continue;
-    const same = (m: number) => fresh.filter((f) => !pair.has(f) && cc[f].mat === m).length === 1;
-    const cand = gone.filter((g) => !used.has(g) && oc[g].mat === cc[ci].mat);
-    if (cand.length === 1 && same(cc[ci].mat)) (pair.set(ci, cand[0]), used.add(cand[0]));
-  }
-  cc.forEach((c, i) => {
-    if (c.mat === 0) return;
-    const oi = origIdx.get(c.key) ?? pair.get(i);
-    const o = oi === undefined ? undefined : oc[oi];
-    const voxels = nCur[i] + (oi === undefined ? 0 : nOrig[oi]);
-    if (!voxels && o && o.mat === c.mat) return;
-    add(c, describe(o, c, matName, nmPerVoxel), voxels, false);
-  });
-  for (const i of gone) if (!used.has(i)) add(oc[i], '已經消失', nOrig[i], true);
   return [...rows.values()].sort((p, q) => p.mat - q.mat || Number(p.gone) - Number(q.gone));
 }

@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { Button, ColorPicker, Input, Tooltip, Typography } from 'antd';
 import { DoubleLeftOutlined, EyeInvisibleOutlined, EyeOutlined, RightOutlined } from '@ant-design/icons';
-import { type Comp, type Material, isVoid } from '../../volume/volume';
+import { type Comp, type Material, isVoid } from './model';
 import type { OpenCtx } from './CtxMenu';
 import { Swatch } from '../../ui/Swatch';
 import { memoEd } from '../../ui/memoEd';

@@ -1,13 +1,11 @@
 // 放大的切面（plan v18 §3.2）：唯讀。滾輪縮放、拖拉平移、右下角縮放列；點一下＝選結構。
 // 視圖變換搬自完整版的 SliceEditor；節點、把手、手勢都沒有。畫的東西和小切面（SliceView）相同。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Tooltip } from 'antd';
 import { AimOutlined, ExpandOutlined } from '@ant-design/icons';
-import { type Axis, type BBox, type Material, type Vec3, type Volume, hexToRgb } from '../../volume/volume';
-import type { Scope } from '../../volume/scope';
-import type { Preview } from '../../volume/preview';
-import { drawSlice, sliceSize } from './drawSlice';
-import { SlicePreviewLayer } from './SlicePreviewLayer';
+import type { SliceData } from '../../core/client';
+import type { Axis, BBox, Dims, Material, Vec3 } from './model';
+import { drawSlice, sliceMatAt, sliceSize } from './drawSlice';
 import { SliceOverlay } from './SliceOverlay';
 import { type SelectMode, selectModeOf } from './editor';
 import { type ViewXf, aimXf, boxInPlane, fitXf, uvAtXf, zoomMemory, zoomXf } from './sliceXf';
@@ -16,29 +14,24 @@ import { type ViewXf, aimXf, boxInPlane, fitXf, uvAtXf, zoomMemory, zoomXf } fro
 const CLICK_PX = 4;
 
 export function SliceZoom({
+  data,
   vol,
   axis,
   at,
   materials,
-  hidden,
-  selMask,
   cursor,
-  scope,
-  preview,
   selBox,
   onPick,
   onContext,
   onStep,
 }: {
-  vol: Volume;
+  /** 擁有者回來的切面（含選取、拖拉中的預覽）。 */
+  data: SliceData | null;
+  vol: Dims;
   axis: Axis;
   at: number;
   materials: Material[];
-  hidden: Set<number>;
-  selMask: Uint8Array | null;
   cursor: Vec3;
-  scope: Scope | null;
-  preview?: Preview | null;
   /** 選取的外框（「對準選取」用；沒選＝null）。 */
   selBox: BBox | null;
   onPick: (p: Vec3, mode: SelectMode) => void;
@@ -49,17 +42,11 @@ export function SliceZoom({
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [W, H] = sliceSize(vol, axis);
-  const rgb = useMemo(() => {
-    const m = new Map<number, Vec3>();
-    materials.forEach((x) => m.set(x.id, hexToRgb(x.color)));
-    return m;
-  }, [materials]);
   const toVoxel = (u: number, v: number): Vec3 => (axis === 'z' ? [u, v, at] : axis === 'y' ? [u, at, v] : [at, v, u]);
 
-  // 底圖不看預覽：拖箭頭時只重畫預覽層那一塊
   useEffect(() => {
-    drawSlice(canvasRef.current!, vol, axis, at, rgb, hidden, selMask, null, null);
-  }, [vol, axis, at, rgb, hidden, selMask]);
+    drawSlice(canvasRef.current!, data, axis, vol, materials);
+  }, [data, axis, vol, materials]);
 
   const [xf, setXf] = useState<ViewXf | null>(null);
   const xfRef = useRef(xf);
@@ -194,14 +181,13 @@ export function SliceZoom({
       onDoubleClick={(e) => {
         // 雙擊空白（空氣或圖外）＝適合視窗
         const p = voxelAt(e.clientX, e.clientY);
-        if (!p || !vol.data[(p[2] * vol.Y + p[1]) * vol.X + p[0]]) fit();
+        if (!p || !sliceMatAt(data, axis, vol, p)) fit();
       }}
     >
       {/* canvas 一直是同一個元素；還沒量好大小前先藏起來 */}
       <div className="sedit-img" style={xf ? { left: xf.tx, top: xf.ty, width: W * xf.zoom, height: H * xf.zoom } : { visibility: 'hidden' }}>
         <canvas ref={canvasRef} />
-        <SlicePreviewLayer vol={vol} axis={axis} at={at} W={W} H={H} preview={preview} selMask={selMask} rgb={rgb} hidden={hidden} />
-        <SliceOverlay vol={vol} axis={axis} W={W} H={H} cursor={cursor} scope={scope} />
+        <SliceOverlay axis={axis} W={W} H={H} cursor={cursor} />
       </div>
       <div className="sedit-zoombar" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
         <span className="sedit-zoom" aria-label="縮放倍率">

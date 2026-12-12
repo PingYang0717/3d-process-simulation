@@ -1,13 +1,12 @@
 import { useState } from 'react';
 import { Alert, App, Button, Checkbox, Flex, InputNumber, Segmented, Steps, Table, Typography, Upload } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
-import type { Material } from '../../volume/volume';
-import type { VtiInspect } from '../../volume/vti';
-import { decodeNpyIn, decodeVtiIn, dropVtiIn, inspectVtiIn } from '../../volume/client';
+import type { Material } from './model';
+import type { VtiInfo, VtiInspect } from '../../volume/vti';
 import type { Editor } from './editor';
 
 /** 上傳面板用到的編輯器功能。 */
-type Loader = Pick<Editor, 'loadVolume' | 'demo'>;
+type Loader = Pick<Editor, 'load' | 'demo' | 'client'>;
 
 const { Text } = Typography;
 
@@ -23,31 +22,36 @@ export function UploadPanel({ ed, onDone }: { ed: Loader; onDone: () => void }) 
   const [unit, setUnit] = useState<'nm' | 'um'>('nm');
   /** 偵測到比例陣列或 FieldData：先列出來給使用者確認（plan v11 §4.0 上傳面板），再載入。原檔在 Worker（plan v15 C3），這裡不留 buf。 */
   const [pending, setPending] = useState<{ file: File; ins: VtiInspect; pick: Record<string, number | null> } | null>(null);
-  /** 解碼在 Worker（plan v15 C3）：原檔已經在那裡（inspectVtiIn），有比例陣列時留著當匯出用（keepRaw）。 */
-  const loadVti = async (file: File, fractions?: { name: string; id: number }[]) => {
-    setBusy('解碼 .vti…', 1);
-    const { vol, info } = await decodeVtiIn({ ...(fractions ? { fractions } : {}), keepRaw: true });
-    setBusy(`分析 ${(vol.data.length / 1e6).toFixed(1)} M voxels 的結構…`, 2);
+  /** 解碼在擁有者的幫手上（plan v24 W5）：位元組整個交過去，這裡不留。檢查用掉的那一份已經交出去了，所以重讀一次檔案。 */
+  const loadVti = async (file: File, ins: VtiInspect, fractions?: { name: string; id: number }[]) => {
+    setBusy('解碼 .vti 並分析結構…', 1);
     // FieldData 的材質表：代碼對得上的用它的名字與顏色，其他仍是「材質 n」
-    const mats: Material[] | undefined = info.fieldData
+    const mats: Material[] | undefined = ins.fieldData
       ?.filter((f) => f.code > 0 && f.code <= 254)
       .map((f) => ({ id: f.code, name: f.name ?? `材質 ${f.code}`, color: f.color ?? '#808080' }));
-    await ed.loadVolume(
-      vol,
-      {
-        name: file.name,
-        format: 'vti',
-        spacing: info.spacing,
-        origin: info.origin,
-        arrayName: info.arrayName,
-        arrays: info.arrays,
-        unit,
-        ...(info.fractions ? { hasRaw: true, fractions: info.fractions } : {}),
-        materialSource: mats?.length ? 'FieldData' : 'auto',
-        input: { source: info.source, ...(info.fractions ? { fractionArrays: info.fractions.map((f) => f.name) } : {}), fieldData: !!info.fieldData, dtype: info.dtype, compressed: info.compressed },
+    const buf = await file.arrayBuffer();
+    const r = await ed.load(
+      { file: buf, name: file.name, options: fractions ? { fractions } : {} },
+      (raw) => {
+        const info = (raw as { info: VtiInfo }).info;
+        return {
+          name: file.name,
+          format: 'vti',
+          spacing: info.spacing,
+          origin: info.origin,
+          arrayName: info.arrayName,
+          arrays: info.arrays,
+          unit,
+          ...(info.fractions ? { hasRaw: true, fractions: info.fractions } : {}),
+          materialSource: mats?.length ? 'FieldData' : 'auto',
+          input: { source: info.source, ...(info.fractions ? { fractionArrays: info.fractions.map((f) => f.name) } : {}), fieldData: !!info.fieldData, dtype: info.dtype, compressed: info.compressed },
+        };
       },
       mats?.length ? mats : undefined,
     );
+    if (!r) return;
+    const info = (r.info as { info: VtiInfo }).info;
+    const vol = { X: r.dims[0], Y: r.dims[1], Z: r.dims[2] };
     message.success(
       info.fractions
         ? `已載入 ${file.name}：${vol.X}×${vol.Y}×${vol.Z} 點，${info.fractions.length} 個比例陣列取最大者${info.fieldData ? `，FieldData 材質表 ${info.fieldData.length} 筆` : ''}`
@@ -59,19 +63,17 @@ export function UploadPanel({ ed, onDone }: { ed: Loader; onDone: () => void }) 
     try {
       const buf = await file.arrayBuffer();
       if (/\.vti$/i.test(file.name)) {
-        // buf transfer 給 Worker（之後這裡的 buf 是空的）；Worker 留著等確認
-        const ins = await inspectVtiIn(buf);
+        // 先檢查（在擁有者那邊）：有比例陣列或 FieldData 先列出來確認
+        const ins = (await ed.client.inspect(buf)) as VtiInspect;
         if (ins.fractions.length || ins.fieldData) {
           setPending({ file, ins, pick: Object.fromEntries(ins.arrays.map((a) => [a.name, a.matched])) });
           return;
         }
-        await loadVti(file);
+        await loadVti(file, ins);
       } else {
-        setBusy('解碼 .npy…', 1);
-        const { vol } = await decodeNpyIn(buf);
-        setBusy(`分析 ${(vol.data.length / 1e6).toFixed(1)} M voxels 的結構…`, 2);
-        await ed.loadVolume(vol, { name: file.name, format: 'npy' });
-        message.success(`已載入 ${file.name}，shape (${vol.Z}, ${vol.Y}, ${vol.X})`);
+        setBusy('解碼 .npy 並分析結構…', 1);
+        const r = await ed.load({ file: buf, name: file.name }, { name: file.name, format: 'npy' });
+        if (r) message.success(`已載入 ${file.name}，shape (${r.dims[2]}, ${r.dims[1]}, ${r.dims[0]})`);
       }
       onDone();
     } catch (e) {
@@ -88,7 +90,7 @@ export function UploadPanel({ ed, onDone }: { ed: Loader; onDone: () => void }) 
     const p = pending;
     setPending(null);
     try {
-      await loadVti(p.file, fractions);
+      await loadVti(p.file, p.ins, fractions);
       onDone();
     } catch (e) {
       message.error((e as Error)?.message ?? '這個檔案讀不出來');
@@ -166,7 +168,7 @@ export function UploadPanel({ ed, onDone }: { ed: Loader; onDone: () => void }) 
             <Button
               onClick={() => {
                 setPending(null);
-                void dropVtiIn();
+                // 原檔沒有留在 Worker（W5），不用丟
               }}
             >
               取消

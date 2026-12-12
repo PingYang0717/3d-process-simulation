@@ -1,7 +1,6 @@
 // 放大的切面怎麼擺（plan v18 §3.2）：縮放＝每個體素幾個 CSS px，(tx, ty)＝圖的左上角在視窗裡的位置。
 // 搬自完整版 SliceEditor 的 fit／aim／zoomAt，改成純函式（好測）。
-import type { Axis, BBox } from '../../volume/volume';
-import { planeAxes } from '../../volume/scope';
+import { type Axis, type BBox, planeAxes } from './model';
 
 export interface ViewXf {
   zoom: number;

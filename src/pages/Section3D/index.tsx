@@ -2,13 +2,12 @@
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Divider, InputNumber, Modal, Segmented, Space, Spin, Tag, Tooltip, Typography } from 'antd';
 import { AimOutlined, DoubleLeftOutlined, DoubleRightOutlined, ExpandOutlined, LeftOutlined, RedoOutlined, RightOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons';
-import { type Axis, type MeshData, type Vec3, sameBBox } from '../../volume/volume';
-import { type Op, type SelectMode, useEditor } from './editor';
+import { type Axis, type Vec3, sameBBox } from './model';
+import { type Editor, type Op, type SelectMode, useEditor } from './editor';
 import { BusyBar } from './BusyBar';
-import { type Preview, boxVoxels, previewBox } from '../../volume/preview';
-import { previewIn, sidOf } from '../../volume/client';
-import { hiddenTable, palette } from './tables';
 import { type LiveValue, useLive, useLiveValue } from '../../ui/liveValue';
+import { useSlice } from './drawSlice';
+import type { SliceData } from '../../core/client';
 import type { ViewMode, ViewPreset, View3DHandle } from './views';
 import { SliceView, View3D, preloadViews } from './views.lazy';
 import { SliceZoom } from './SliceZoom';
@@ -24,18 +23,17 @@ import { ActionPanel } from './ActionPanel';
 import { type CtxTarget, CtxMenu } from './CtxMenu';
 import { ChangeList } from './ChangeList';
 import { faceName, nmText } from './stepWords';
-import { surfaceHandles } from './handles3d';
-import { PROBE_DIRS } from '../../volume/probe';
 
 const { Text } = Typography;
 
 /** 切面標題（和原版相同）。 */
 export const AXIS_NAME: Record<Axis, string> = { z: 'XY 正面', y: 'XZ 上視', x: 'YZ 側面' };
 
-/** 拖拉中的預覽不進整頁的 state：放在 live value，只有 3D 與切面重 render。 */
-function WithLivePv<P>({ live, pv, children }: { live: LiveValue<P | null>; pv: P | null; children: (p: P | null) => ReactNode }) {
-  const l = useLive(live);
-  return <>{children(l ?? pv)}</>;
+/** 一張切面的資料：位置、版本、選取、拖拉預覽改變就跟擁有者要。 */
+function SliceFeed({ ed, axis, at, book, pv, children }: { ed: Editor; axis: Axis; at: number; book: 'base' | 'cur'; pv: LiveValue<PvLive>; children: (d: SliceData | null) => ReactNode }) {
+  const p = useLive(pv);
+  const data = useSlice(ed.client, { axis, at, book, version: ed.version, sel: ed.sel, preview: p.active && book === 'cur', tick: p.active ? p.tick : 0, ready: ed.ready });
+  return <>{children(data)}</>;
 }
 function WithLive<T>({ live, children }: { live: LiveValue<T>; children: (v: T) => ReactNode }) {
   return <>{children(useLive(live))}</>;
@@ -74,11 +72,93 @@ function HoverText({ live, idle }: { live: LiveValue<string | null>; idle: strin
 }
 
 const voxelCount = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : `${(n / 1e3).toFixed(0)} K`);
-/** 即時預覽的上限（裁切範圍的體素數）。 */
-const LIVE_PREVIEW_CAP = 400_000;
-const COMMIT_PREVIEW_CAP = 400_000;
-type PV = Preview & { base: number; committed: boolean; mesh?: MeshData };
-const NO_HIDDEN = new Set<number>();
+
+/** 拖拉預覽的狀態（plan v24 §3.6）：擁有者的預覽工作階段；tick 每回一次 +1（切面跟著重要）。 */
+interface PvLive {
+  active: boolean;
+  tick: number;
+}
+
+/**
+ * 拖拉預覽（plan v24 §3.6）：按下箭頭開一個工作階段，拖到第 n 格送 to(n)（同時最多一個在飛，永遠送最新的）；
+ * 平移換了方向、換了結構就重開。放開：把最後的 n 送出去，再「套用預覽」（不重算）。
+ */
+function usePreviewDrag(ed: Editor, tooBig: LiveValue<boolean>, live: LiveValue<PvLive>) {
+  const st = useRef({ sig: '', inflight: false, pending: null as number | null, sent: null as number | null });
+  const sigOf = (op: Op) => (op.kind === 'material' ? '' : `${op.kind}|${op.keys.join(',')}|${op.dir.join()}`);
+  const nOf = (op: Op) => (op.kind === 'material' ? 0 : op.n);
+  const send = (n: number) => {
+    const S = st.current;
+    S.inflight = true;
+    S.sent = n;
+    ed.client.preview.to(n).then(
+      (r) => {
+        if (st.current.sig) {
+          tooBig.set(!r.meshed);
+          live.set({ active: true, tick: live.get().tick + 1 });
+        }
+      },
+      () => {},
+    ).finally(() => {
+      S.inflight = false;
+      if (S.sig && S.pending !== null && S.pending !== S.sent) {
+        const p = S.pending;
+        S.pending = null;
+        send(p);
+      }
+    });
+  };
+  const stop = () => {
+    const S = st.current;
+    if (!S.sig) return;
+    S.sig = '';
+    S.pending = null;
+    S.sent = null;
+    tooBig.set(false);
+    live.set({ active: false, tick: live.get().tick + 1 });
+  };
+  /** 拖拉中：op＝null 收掉。 */
+  const move = (op: Op | null) => {
+    const S = st.current;
+    if (!op || op.kind === 'material') {
+      if (S.sig) ed.client.preview.cancel();
+      stop();
+      return;
+    }
+    const sig = sigOf(op);
+    if (sig !== S.sig) {
+      // 新的工作階段（擁有者依序處理：start 一定在之後的 to 前面）
+      S.sig = sig;
+      S.sent = null;
+      S.pending = null;
+      void ed.client.preview.start({ keys: op.keys, kind: op.kind, dir: op.dir }).catch(() => {});
+      live.set({ active: true, tick: live.get().tick });
+    }
+    const n = nOf(op);
+    if (S.inflight) S.pending = n;
+    else if (n !== S.sent) send(n);
+  };
+  /** 放開：同一個工作階段就提交它；要先問（會整個消失）或沒有工作階段就照一般的方式。 */
+  const release = (op: Op) => {
+    const S = st.current;
+    const same = S.sig && S.sig === sigOf(op);
+    if (!same || ed.needsAsk(op)) {
+      if (S.sig) ed.client.preview.cancel();
+      stop();
+      ed.commitAsk(op);
+      return;
+    }
+    const n = nOf(op);
+    if (S.sent !== n || S.inflight) {
+      S.pending = null;
+      S.sent = n;
+      void ed.client.preview.to(n).catch(() => {});
+    }
+    stop();
+    void ed.commitPreview(op);
+  };
+  return { move, release };
+}
 
 function Brand() {
   return (
@@ -120,99 +200,27 @@ export default function Section3DPage() {
     boot();
   }, [boot]);
   /** 改後／改前（plan v17 §5.8：看改動只留這個切換＋「改了哪些」）。 */
-  const [mode, setMode] = useState<ViewMode>('now');
+  const mode: ViewMode = ed.mode;
+  const setMode = ed.setMode;
   const peek = mode === 'orig';
   /** 放大成主畫面的那一張切面（plan v18 §3.2）；null＝主畫面是 3D。每次載入新檔案都回到 3D，縮放的記憶也清掉。 */
   const [big, setBig] = useState<Axis | null>(null);
   useEffect(() => {
     setBig(null);
     zoomMemory.clear();
-  }, [ed.orig]);
+  }, [ed.meta]);
   const view = useRef<View3DHandle | null>(null);
   const tagRef = useRef<HTMLDivElement>(null);
 
-  // ---- 即時預覽：按鈕／方向鍵在主執行緒先畫，拖箭頭時 Worker 每幀回一次 ----
-  const [pv, setPv] = useState<PV | null>(null);
-  const livePv = useLiveValue<PV | null>(null);
+  // ---- 拖拉預覽：擁有者的工作階段（plan v24 §3.6） ----
   const tooBig = useLiveValue(false);
-  const live2 = useRef({ inflight: false, pending: null as Op | null, sent: null as Op | null, seq: 0, dragging: false });
-  const look = useRef({ ed });
-  look.current = { ed };
-  const sendPreview = (op: Op, committed: boolean, cap: number) => {
-    const L = live2.current;
-    const cur = look.current.ed.cur;
-    const base = sidOf(cur);
-    const seq = ++L.seq;
-    if (!committed) {
-      L.inflight = true;
-      L.sent = op;
-    }
-    const done = () => {
-      if (committed) return;
-      L.inflight = false;
-      if (L.dragging && L.pending && L.pending !== L.sent) sendPreview(L.pending, false, cap);
-    };
-    previewIn(cur, { op, cap, hidden: hiddenTable(look.current.ed.hidden), palette: palette(look.current.ed.materials), showDiff: false, seq, mesh: true }).then(
-      (r) => {
-        const fresh = r.seq === L.seq && sidOf(look.current.ed.cur) === base && (committed || L.dragging);
-        if (fresh) {
-          if ('none' in r) {
-            livePv.set(null);
-            setPv((p) => (committed || (p && !p.committed) ? null : p));
-            if (!committed) tooBig.set(true);
-          } else if (committed) {
-            livePv.set(null);
-            setPv({ box: r.box, data: r.data, mesh: r.mesh ?? undefined, base, committed });
-          } else {
-            livePv.set({ box: r.box, data: r.data, mesh: r.mesh ?? undefined, base, committed });
-            tooBig.set(false);
-          }
-        }
-        done();
-      },
-      () => done(),
-    );
-  };
-  const makePreview = (op: Op, cap: number, committed: boolean) => {
-    if (committed) tooBig.set(false);
-    if (mode !== 'now' || op.kind === 'material') return false;
-    const box = previewBox(ed.cur, op);
-    if (!box || boxVoxels(box) > cap) {
-      if (committed) setPv(null);
-      else {
-        setPv((p) => (p && !p.committed ? null : p));
-        tooBig.set(true);
-      }
-      return false;
-    }
-    if (committed) {
-      live2.current.dragging = false;
-      sendPreview(op, true, cap);
-      return true;
-    }
-    const L = live2.current;
-    L.dragging = true;
-    L.pending = op;
-    if (!L.inflight) sendPreview(op, false, cap);
-    return true;
-  };
-  const endLive = () => {
-    live2.current.dragging = false;
-    live2.current.pending = null;
-    livePv.set(null);
-    tooBig.set(false);
-    setPv((p) => (p && !p.committed ? null : p));
-  };
+  const pvLive = useLiveValue<PvLive>({ active: false, tick: 0 });
+  const drag = usePreviewDrag(ed, tooBig, pvLive);
   useEffect(() => {
-    ed.previewHook.current = (op) => void makePreview(op, COMMIT_PREVIEW_CAP, true);
-  });
-  useEffect(() => {
-    if (!ed.busy && pv?.committed && pv.base === sidOf(ed.cur)) setPv(null);
-  }, [ed.busy, ed.cur, pv]);
-  useEffect(() => {
-    setPv(null);
-    livePv.set(null);
-  }, [ed.orig, mode, livePv]);
+    // 換模型、切「改前」：預覽收掉
+    drag.move(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ed.meta, mode]);
 
   // ---- 剛做完一步：改到的外框閃一下 ----
   useEffect(() => {
@@ -255,18 +263,10 @@ export default function Section3DPage() {
 
   // 選取的結構改變時：箭頭的外框（最後選的那一個）
   const handleBox = useStable(ed.handleComp?.bbox ?? null, sameBBox);
-  // 箭頭貼在結構實際的表面上、每一面的中央（表面上離外框中心最近的那一格）
-  const handlePos = useStable(
-    useMemo(() => {
-      const c = ed.handleComp;
-      const ci = c ? ed.cur.L.comps.indexOf(c) : -1;
-      return c && ci >= 0 ? surfaceHandles(ed.cur.L.labels, ed.vol.X, ed.vol.Y, ci, c.bbox, [(c.bbox.x0 + c.bbox.x1) / 2, (c.bbox.y0 + c.bbox.y1) / 2, (c.bbox.z0 + c.bbox.z1) / 2]) : null;
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [ed.cur, ed.handleComp]),
-    (p, q) => p === q || (!!p && !!q && p.every((f, k) => f.pos.join() === q[k].pos.join())),
-  );
+  // 箭頭貼在結構實際的表面上（擁有者算的，editor 跟它要）
+  const handlePos = ed.handles;
   const selBBox = useStable(ed.selBox, sameBBox);
-  const shown = peek ? ed.orig.vol : ed.vol;
+  const book = peek ? 'base' : 'cur';
   const cursorAt = (a: Axis) => (a === 'x' ? ed.cursor[0] : a === 'y' ? ed.cursor[1] : ed.cursor[2]);
   const axisMax = (a: Axis) => (a === 'x' ? ed.vol.X : a === 'y' ? ed.vol.Y : ed.vol.Z) - 1;
   const setCursorAxis = (a: Axis, v: number) => {
@@ -276,7 +276,8 @@ export default function Section3DPage() {
   };
   const pickInSlice = useEvent((p: [number, number, number], m: SelectMode) => {
     ed.setCursor(p);
-    ed.pickVoxel((p[2] * ed.vol.Y + p[1]) * ed.vol.X + p[0], m);
+    if (peek) return;
+    void ed.client.structAt(p).then((key) => ed.pickKey(key, p, m));
   });
   // 右鍵選單（換材質）：在多選的其中一個上按＝整批一起；不改變選取
   const [ctx, setCtx] = useState<CtxTarget | null>(null);
@@ -286,12 +287,11 @@ export default function Section3DPage() {
     setCtx({ keys: ks, x, y });
   });
   const closeCtx = useEvent(() => setCtx(null));
-  const ctxAtVoxel = useEvent((i: number, x: number, y: number) => {
-    const l = ed.L.labels[i];
-    const c = l >= 0 ? ed.L.comps[l] : undefined;
+  const ctxAtKey = useEvent((key: string, x: number, y: number) => {
+    const c = ed.compByKey.get(key);
     if (c && c.mat !== 0) openCtx([c.key], x, y);
   });
-  const ctxInSlice = useEvent((p: [number, number, number], x: number, y: number) => ctxAtVoxel((p[2] * ed.vol.Y + p[1]) * ed.vol.X + p[0], x, y));
+  const ctxInSlice = useEvent((p: [number, number, number], x: number, y: number) => void ed.client.structAt(p).then((k) => k && ctxAtKey(k, x, y)));
   const stepAxis = useEvent((a: Axis, d: number) => ed.stepCursor(a, d));
   const stepFns = useMemo<Record<Axis, (d: number) => void>>(() => ({ x: (d) => stepAxis('x', d), y: (d) => stepAxis('y', d), z: (d) => stepAxis('z', d) }), [stepAxis]);
   /** 箭頭的說明：推拉＝「上面外推 3 格（1.5 nm）」；平移＝「往上搬 3 格（1.5 nm）」。 */
@@ -300,20 +300,20 @@ export default function Section3DPage() {
       drag: (dir: Vec3, v: number) => {
         const f = faceName(dir);
         const nm = nmText(v, ed.nmPerVoxel);
-        // 拖哪一面，面板就切到哪一面（試算跟著換）；拖超過做得到的格數時寫出來
+        // 拖哪一面，面板就切到哪一面（試算跟著換）
         if (ed.tool === 'push' && ed.face !== f) ed.setFace(f);
         const to = v > 0 ? dir : (dir.map((x) => -x) as Vec3);
-        const room = ed.tool === 'move' ? ed.probe?.dirs?.[PROBE_DIRS.findIndex((d) => d.join() === to.map(Math.sign).join())] : ed.face === f ? (v > 0 ? ed.probe?.out : ed.probe?.in) : undefined;
-        const lim = room && !room.more && Math.abs(v) > room.n ? `（只能做 ${room.n} 格）` : '';
+        const lim = '';
         if (ed.tool === 'move') return `往${faceName(to)}搬 ${Math.abs(v)} 格（${nm}）${lim}`;
         return `${f}面${v > 0 ? '外推' : '內縮'} ${Math.abs(v)} 格（${nm}）${lim}`;
       },
       hover: (dir: Vec3, grow: string, shrink: string) => (ed.tool === 'move' ? `${grow}拖＝往${faceName(dir)}搬、${shrink}拖＝反方向` : `${grow}拖＝外推、${shrink}拖＝內縮`),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ed.tool, ed.nmPerVoxel, ed.face, ed.probe],
+    [ed.tool, ed.nmPerVoxel, ed.face],
   );
   const working = !!ed.busy;
+  const dims = ed.state?.dims ?? [0, 0, 0];
 
   /** 改後｜改前、復原／重做：跟著主畫面走（3D，或放大的那張切面）。 */
   const tools = (
@@ -376,26 +376,23 @@ export default function Section3DPage() {
         {tools}
       </div>
       <div className="slice-body">
-        <WithLivePv live={livePv} pv={pv}>
-          {(p) => (
+        <SliceFeed ed={ed} axis={axis} at={cursorAt(axis)} book={book} pv={pvLive}>
+          {(d) => (
             <SliceZoom
               key={axis}
-              vol={shown}
+              data={d}
+              vol={ed.vol}
               axis={axis}
               at={cursorAt(axis)}
               materials={ed.materials}
-              hidden={NO_HIDDEN}
-              selMask={peek ? null : ed.selMask}
               cursor={ed.cursor}
-              scope={ed.sel.size ? ed.scope : null}
-              preview={p && p.base === sidOf(ed.cur) && mode === 'now' ? p : null}
               onContext={ctxInSlice}
               selBox={peek ? null : selBBox}
               onPick={pickInSlice}
               onStep={stepFns[axis]}
             />
           )}
-        </WithLivePv>
+        </SliceFeed>
       </div>
     </div>
   );
@@ -414,25 +411,9 @@ export default function Section3DPage() {
           </Tooltip>
         </div>
         <div className="slice-body">
-          <WithLivePv live={livePv} pv={pv}>
-            {(p) => (
-              <SliceView
-                vol={shown}
-                axis={axis}
-                at={at}
-                materials={ed.materials}
-                hidden={NO_HIDDEN}
-                selMask={peek ? null : ed.selMask}
-                cursor={ed.cursor}
-                scope={ed.sel.size ? ed.scope : null}
-                diff={null}
-                preview={p && p.base === sidOf(ed.cur) && mode === 'now' ? p : null}
-                onPick={pickInSlice}
-                onContext={ctxInSlice}
-                onStep={stepFns[axis]}
-              />
-            )}
-          </WithLivePv>
+          <SliceFeed ed={ed} axis={axis} at={at} book={book} pv={pvLive}>
+            {(d) => <SliceView data={d} vol={ed.vol} axis={axis} at={at} materials={ed.materials} cursor={ed.cursor} onPick={pickInSlice} onContext={ctxInSlice} onStep={stepFns[axis]} />}
+          </SliceFeed>
         </div>
       </div>
     );
@@ -468,40 +449,33 @@ export default function Section3DPage() {
           <br />
           <b>右鍵</b>＝換材質
         </div>
-        <WithLivePv live={livePv} pv={pv}>
-          {(p) => (
-            <View3D
-              state={peek ? ed.orig : ed.cur}
-              materials={ed.materials}
-              hidden={ed.hidden}
-              selMask={peek ? null : ed.selMask}
-              selComps={peek ? null : ed.selIdx}
-              selBBox={peek ? null : selBBox}
-              handleBox={peek ? null : handleBox}
-              handles={peek ? null : handlePos}
-              words={words}
-              scope={ed.scope}
-              cursor={ed.cursor}
-              mode={mode}
-              tool={peek || !ed.editKeys.length || ed.ask ? null : 'handles'}
-              dimOthers={ed.sel.size > 0 && !peek}
-              faceOp={ed.faceOp}
-              onCommit={ed.commitAsk}
-              preview={p}
-              onPreview={(op) => {
-                if (op) return makePreview(op, LIVE_PREVIEW_CAP, false);
-                endLive();
-                return false;
-              }}
-              onPick={(v, m) => ed.pickVoxel(v, m)}
-              onContext={ctxAtVoxel}
-              onHover={hover.set}
-              floatRef={tagRef}
-              handle={view}
-              busy={working}
-            />
-          )}
-        </WithLivePv>
+        {ed.state && (
+          <View3D
+            client={ed.client}
+            state={ed.state}
+            model={ed.meta}
+            materials={ed.materials}
+            comps={ed.compByKey}
+            sel={ed.sel}
+            selBBox={peek ? null : selBBox}
+            handleBox={peek ? null : handleBox}
+            handles={peek ? null : handlePos}
+            words={words}
+            cursor={ed.cursor}
+            mode={mode}
+            tool={peek || !ed.editKeys.length || ed.ask ? null : 'handles'}
+            dimOthers={ed.sel.size > 0 && !peek}
+            faceOp={ed.faceOp}
+            onCommit={drag.release}
+            onPreview={drag.move}
+            onPick={(k, cell, m) => !peek && ed.pickKey(k, cell, m)}
+            onContext={ctxAtKey}
+            onHover={hover.set}
+            floatRef={tagRef}
+            handle={view}
+            busy={working}
+          />
+        )}
         <TooBigNote live={tooBig} />
         <div className="viewbar">
           {(
@@ -584,7 +558,7 @@ export default function Section3DPage() {
           <>
             <Divider type="vertical" />
             <Text type="secondary" ellipsis style={{ maxWidth: 360 }}>
-              {ed.meta.name ?? '內建範例'} · {ed.vol.X}×{ed.vol.Y}×{ed.vol.Z}（{voxelCount(ed.vol.data.length)} 體素）
+              {ed.meta.name ?? '內建範例'} · {dims[0]}×{dims[1]}×{dims[2]}（{voxelCount(dims[0] * dims[1] * dims[2])} 體素）
               {ed.meta.spacing ? ` · spacing ${ed.meta.spacing.join('×')} ${ed.meta.unit === 'um' ? 'µm' : 'nm'}` : ''}
             </Text>
           </>

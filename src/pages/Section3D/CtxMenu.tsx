@@ -1,6 +1,6 @@
 // 右鍵選單：換材質（簡化版不做固定）。
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type Comp, isVoid } from '../../volume/volume';
+import { type Comp, isVoid } from './model';
 import { Swatch } from '../../ui/Swatch';
 import type { Editor } from './editor';
 import { namesOf } from './stepWords';

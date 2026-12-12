@@ -131,7 +131,7 @@ export const isProgress = (m: unknown): m is ProgressMsg => typeof m === 'object
 export const isCancel = (m: unknown): m is Cancel => typeof m === 'object' && m !== null && 'cancel' in m;
 
 /** 寫入類（嚴格依序）。預覽也排在這裡（新的 previewTo 會取消舊的）。 */
-export const WRITES = new Set(['load', 'apply', 'undo', 'redo', 'reset', 'previewStart', 'previewTo', 'previewCancel', 'material']);
+export const WRITES = new Set(['load', 'apply', 'undo', 'redo', 'reset', 'previewStart', 'previewTo', 'previewCancel', 'material', 'rename']);
 
 /** 訊息裡可以轉移的緩衝（ChunkMesh 的陣列等）。 */
 export function transferables(v: unknown, out: Transferable[] = [], seen = new Set<unknown>(), depth = 0): Transferable[] {

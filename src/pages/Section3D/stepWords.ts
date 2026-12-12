@@ -1,8 +1,14 @@
 // 一步的白話說明（plan v17 §5.5）：純函式，可單獨測試。
 // 第一句：誰、哪一面、外推或內縮（或往哪邊搬）、幾格、幾 nm；之後每一句一種鄰居怎麼了（都寫出幾格）；沒做滿再加一句為什麼。
-import type { Vec3 } from '../../volume/volume';
-import type { Block } from '../../volume/kernel';
-import type { Effects } from '../../volume/report';
+import type { Block, Vec3 } from '../../core/types';
+
+/** 這一步之後鄰居怎麼了（簡化版只用 follow：跟著移動的材質）。 */
+export interface Effects {
+  follow: number[];
+  lost: number[];
+  gained: number[];
+  both: number[];
+}
 
 export type FaceName = '上' | '下' | '左' | '右' | '前' | '後';
 
@@ -26,30 +32,20 @@ export function namesOf(comps: { label: string; mat: number }[], matName: (id: n
   return `${matName(comps[0].mat)} ×${comps.length}`;
 }
 
-/** 被擋的那一格是誰：有結構名字（who）就用名字，否則用材質名。 */
-const blockWho = (b: Block, matName: (id: number) => string, who?: string) => who ?? (b.mat !== undefined ? matName(b.mat) : '');
-
-/** 完全鎖定（volume.ts 的 LOCK_FULL）。 */
-const FULL = 255;
-
 /** 「做不到」的原因（擋下來的那一刻）。 */
-export function blockText(b: Block | null, matName: (id: number) => string, who?: string) {
+export function blockText(b: Block | null, _matName?: (id: number) => string, who?: string) {
   if (!b) return '';
-  if (b.why === 'edge') return '已經到外圍預留空間的盡頭';
   if (b.why === 'self') return '會碰到自己';
   if (b.why === 'min') return '已經沒有東西可以縮';
-  if (b.why === 'lock') return b.keep === FULL ? `被完全鎖定的 ${blockWho(b, matName, who)} 擋住` : `${blockWho(b, matName, who)} 已經壓到它的最少厚度`;
-  return `${blockWho(b, matName, who)} 在預留空間的盡頭只剩 1 格`;
+  return `${(who ?? "")} 在預留空間的盡頭只剩 1 格`;
 }
 
 /** 「最多可以做到哪裡」的說明（面板事先告知用）。 */
-export function limitText(b: Block | null, matName: (id: number) => string, who?: string) {
+export function limitText(b: Block | null, _matName: (id: number) => string, who?: string) {
   if (!b) return '';
-  if (b.why === 'edge') return '到外圍預留空間的盡頭為止';
   if (b.why === 'self') return '到碰到自己為止';
   if (b.why === 'min') return '到縮完為止';
-  if (b.why === 'lock') return b.keep === FULL ? `到完全鎖定的 ${blockWho(b, matName, who)} 為止` : `到 ${blockWho(b, matName, who)} 壓到最少厚度為止`;
-  return `到 ${blockWho(b, matName, who)} 在預留空間的盡頭剩 1 格為止`;
+  return `到 ${(who ?? "")} 在預留空間的盡頭剩 1 格為止`;
 }
 
 export const nmText = (n: number, nmPerVoxel: number) => `${(Math.abs(n) * nmPerVoxel).toFixed(1)} nm`;

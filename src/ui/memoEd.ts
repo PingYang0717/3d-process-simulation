@@ -1,5 +1,4 @@
 import { type ComponentType, type ReactElement, createElement, memo, useLayoutEffect, useRef } from 'react';
-import type { Editor } from '../pages/Section3D/editor';
 
 /**
  * 吃 `ed` 的重元件只在自己用到的欄位變了才 render（plan v15 B2）。
@@ -11,7 +10,9 @@ import type { Editor } from '../pages/Section3D/editor';
  *   `uses` 才不會悄悄過期；同一個欄位每個實例只報一次。
  * - DEV：`window.__rendersBy[元件名]` 計 commit 次數（perf.cjs 讀；在 layout effect 裡數，StrictMode 的 render 雙跑不算）。
  */
-export type EdKey = keyof Editor;
+/** 任何「編輯器」物件（新舊兩版的 Editor 都是）。 */
+type Editor = object;
+type Any = Record<string, unknown>;
 
 interface Holder {
   ed: Editor;
@@ -26,7 +27,7 @@ const DEV = import.meta.env.DEV;
 
 /** Proxy → 它的 holder：memoEd 元件裡再放一個 memoEd 元件（例如 Inspector 裡的 RoundCard）時，內層要讀原始的 Editor，不經外層的 Proxy（否則外層會把內層讀的欄位算成自己的）。 */
 const holderOf = new WeakMap<Editor, Holder>();
-export const rawEd = (ed: Editor): Editor => holderOf.get(ed)?.ed ?? ed;
+export const rawEd = <E extends Editor>(ed: E): E => (holderOf.get(ed)?.ed as E | undefined) ?? ed;
 
 /** DEV：每個元件 commit 幾次（perf.cjs、e2e 讀 window.__rendersBy；呼叫端放在 useLayoutEffect 裡才不會被 StrictMode 的雙 render 算兩次）。 */
 export function countRender(name: string) {
@@ -46,7 +47,7 @@ export function liveEd(holder: Holder): Editor {
   const proxy = new Proxy({} as Editor, {
     get: (_, k) => {
       warn(k);
-      return holder.ed[k as EdKey];
+      return (holder.ed as Any)[k as string];
     },
     has: (_, k) => k in holder.ed,
     ownKeys: () => Reflect.ownKeys(holder.ed),
@@ -75,7 +76,7 @@ export function sameEdProps<P extends object>(prev: Inner<P>, next: Inner<P>): b
   return true;
 }
 
-export function memoEd<P extends { ed: Editor }>(Component: ComponentType<P>, uses: readonly EdKey[], name = Component.displayName ?? Component.name ?? 'memoEd'): (props: P) => ReactElement {
+export function memoEd<P extends { ed: Editor }>(Component: ComponentType<P>, uses: readonly (keyof P['ed'] & string)[], name = Component.displayName ?? Component.name ?? 'memoEd'): (props: P) => ReactElement {
   const usesSet = new Set<string>(uses);
   const Memo = memo(function MemoEdInner(props: Inner<P>) {
     const { __vals: _v, __holder: h, ...rest } = props;
@@ -90,15 +91,15 @@ export function memoEd<P extends { ed: Editor }>(Component: ComponentType<P>, us
   }, sameEdProps);
   Memo.displayName = `memoEd(${name})`;
   const Outer = (props: P) => {
-    const ref = useRef<{ holder: Holder; live: Editor } | null>(null);
+    const ref = useRef<{ holder: Holder; live: P['ed'] } | null>(null);
     const raw = rawEd(props.ed);
     if (!ref.current) {
       const holder: Holder = { ed: raw, rendering: false, name, uses: usesSet, warned: new Set() };
-      ref.current = { holder, live: liveEd(holder) };
+      ref.current = { holder, live: liveEd(holder) as P['ed'] };
     }
     const { holder, live } = ref.current;
     holder.ed = raw;
-    const vals = uses.map((k) => raw[k]);
+    const vals = uses.map((k) => (raw as Any)[k]);
     return createElement(Memo, { ...props, ed: live, __vals: vals, __holder: holder } as Inner<P>);
   };
   Outer.displayName = name;

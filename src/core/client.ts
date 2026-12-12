@@ -239,8 +239,24 @@ export class VoxelClient {
 
   private stepOut = (r: StepReply): StepReply => ({ ...r, stop: this.blockOut(r.stop), box: this.boxOut(r.box) });
 
+  /** 正在算的那一步（取消用）。 */
+  private applying = 0;
   async apply(op: PushOp | { fromPreview: true }, onProgress?: (p: ProgressInfo) => void): Promise<StepReply> {
-    return this.stepOut(await this.call<StepReply>('apply', op, { onProgress }));
+    const p = this.call<StepReply>('apply', op, { onProgress });
+    this.applying = p.id;
+    try {
+      return this.stepOut(await p);
+    } finally {
+      if (this.applying === p.id) this.applying = 0;
+    }
+  }
+  /** 取消正在算的那一步（規劃階段；提交之後就不能取消了）。 */
+  cancelApply() {
+    if (this.applying) this.cancelCall(this.applying);
+  }
+  /** 材質改名（結構名稱的前綴跟著換）。 */
+  rename(id: number, name: string) {
+    return this.call('rename', { id, name });
   }
   async material(keys: string[], m: number): Promise<StepReply> {
     return this.stepOut(await this.call<StepReply>('material', { keys, m }));

@@ -1,5 +1,5 @@
 // check store（plan v24 W1）：建磚、讀回、隨機寫入與交易、不變量、復原重做、兩種資料池。
-import { demoVolume } from '../../src/legacy/volume/volume';
+import { demoVolume } from '../../src/core/demo';
 import { Pool } from '../../src/core/store/pool';
 import { buildTable } from '../../src/core/store/build';
 import { contentBox, readBox } from '../../src/core/store/table';

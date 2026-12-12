@@ -1,4 +1,4 @@
-// 內建範例與 .npy（plan v24 W5）：從 src/volume 複製過來，核心與 Worker 不依賴舊的程式。
+// 內建範例與 .npy（plan v24 W5）。
 // demoVolume、demoComplexVolume 的內容和舊版逐格相同（對照腳本用舊版的結果比）。
 import { AIR, VOID } from './types';
 
@@ -154,7 +154,7 @@ export function decodeNpy(buf: ArrayBuffer): Volume {
   return { X, Y, Z, data };
 }
 
-// ---- 第二個範例（src/volume/demoComplex.ts）----
+// ---- 第二個範例（複雜）----
 
 
 /** mulberry32：32 位元種子的小型 PRNG，回傳 [0, 1)。 */
@@ -203,7 +203,7 @@ type Contact =
   | { kind: 'bar'; x0: number; x1: number; z0: number; z1: number; floor: number }
   | { kind: 'round'; cx: number; cz: number; r: number; seam?: boolean };
 
-/** 材質編號（對應 volume.ts 的 MATERIALS）。 */
+/** 材質編號（對應 MATERIALS）。 */
 const SUB = 1;
 const STI = 2;
 const FIN = 3;

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from 'antd';
 import type { ClientState, FaceHandle, ProbeResult, StepReply, SummaryEvent } from '../../core/client';
 import type { PushOp } from '../../core/types';
-import type { FractionArray } from '../../volume/vti';
+import type { FractionArray } from '../../core/io/vti';
 import { overlayOpen, typingIn, usePersisted } from '../../ui/persist';
 import { useEvent } from '../../ui/useEvent';
 import { setProgress } from '../../ui/progress';

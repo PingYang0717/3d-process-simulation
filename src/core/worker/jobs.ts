@@ -1,6 +1,6 @@
 // 幫手的工作（plan v24 §3.9）：全部是純函式，同樣的輸入一定得到同樣的輸出。
 // 複製模式：輸入帶著格子（擁有者複製出來、轉移過來）；共用模式：輸入只帶槽位編號，幫手直接讀共用的資料片。
-import { decodeVti, inspectVti } from '../../volume/vti';
+import { decodeVti, inspectVti } from '../io/vti';
 import { decodeNpy } from '../demo';
 import { mainCodes } from '../mesh/faces';
 import { type ChunkMesh, greedyChunk } from '../mesh/greedy';

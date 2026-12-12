@@ -1,4 +1,4 @@
-// 畫面用的型別與小工具（plan v24 W6）：從 src/volume/volume.ts 搬過來，畫面不再依賴舊核心。
+// 畫面用的型別與小工具（plan v24 W6）。
 // 座標都是前端座標（顯示視窗裡的 0..X-1，見 src/core/client.ts）。
 import type { Box, Comp, Vec3 } from '../../core/types';
 import { AIR, VOID } from '../../core/types';

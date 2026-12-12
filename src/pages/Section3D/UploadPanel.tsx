@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Alert, App, Button, Checkbox, Flex, InputNumber, Segmented, Steps, Table, Typography, Upload } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
 import type { Material } from './model';
-import type { VtiInfo, VtiInspect } from '../../volume/vti';
+import type { VtiInfo, VtiInspect } from '../../core/io/vti';
 import type { Editor } from './editor';
 
 /** 上傳面板用到的編輯器功能。 */

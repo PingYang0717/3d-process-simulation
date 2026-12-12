@@ -1,6 +1,6 @@
 # Section Editor 3D（簡化版）
 
-在瀏覽器裡直接改 TCAD 輸出的 3D 材質體素（`.vti`，VTK ImageData；也接受 `.npy`）。頂端列「匯出」可以把改完的結果存成 `.vti`（UInt8 CellData）或 `.npy`（uint8，shape Z×Y×X）。這是 plan v17（`docs/plan-v17-simple-version.md`）的簡化版：只留**推拉一面、整塊平移、換材質**三個動作，沒有 split、沒有 2D 編輯；目前是給使用者看的 demo，測試先全部拿掉；完整版留在 `claude/upbeat-einstein-wod16i` 分支。
+在瀏覽器裡直接改 TCAD 輸出的 3D 材質體素（`.vti`，VTK ImageData；也接受 `.npy`）。頂端列「匯出」可以把改完的結果存成 `.vti`（UInt8 CellData）或 `.npy`（uint8，shape Z×Y×X）。這是 plan v17（`docs/plan-v17-simple-version.md`）的簡化版：只留**推拉一面、整塊平移、換材質**三個動作，沒有 split、沒有 2D 編輯；目前是給使用者看的 demo，測試先全部拿掉；完整版留在 `claude/upbeat-einstein-wod16i` 分支。v24 起只有效能優化後的新核心（16³ 磚＋Worker），舊版整個陣列放在主執行緒的程式已移除。
 
 最大原則：沒碰到的體素一個都不變；一步只會改變緊貼那一層的厚度，畫面事先寫出誰跟著、誰變薄、最多能推幾格。
 
@@ -12,7 +12,7 @@ npm run dev        # http://localhost:5173
 npm run build      # 型別檢查 + 打包
 ```
 
-打開就是主畫面，已經載入**簡單範例**（plan v18：沒有歡迎頁）。要用自己的檔案按頂端列的「上傳 .vti」（`.vti`／`.npy`），同一個對話框也可以換範例：**簡單範例**（160×96×128，3 根 fin × 3 根 poly 閘極，HfO₂／TiN 包著 fin、SiN 蓋在 poly 上）、**複雜範例**（`demoComplex.ts`：三根寬高不同的 fin、三根 CD 不同的閘極＋spacer、SiGe S/D epi、W 接觸窗、ILD 與幾種缺陷）。
+打開就是主畫面，已經載入**簡單範例**（plan v18：沒有歡迎頁）。要用自己的檔案按頂端列的「上傳 .vti」（`.vti`／`.npy`），同一個對話框也可以換範例：**簡單範例**（160×96×128，3 根 fin × 3 根 poly 閘極，HfO₂／TiN 包著 fin、SiN 蓋在 poly 上）、**複雜範例**（`src/core/demo.ts`：三根寬高不同的 fin、三根 CD 不同的閘極＋spacer、SiGe S/D epi、W 接觸窗、ILD 與幾種缺陷）。
 
 ## 怎麼用
 
@@ -71,7 +71,6 @@ npm run build      # 型別檢查 + 打包
 | --- | --- |
 | `?shared=1`／`?shared=0` | 幫手 Worker 用共用記憶體（SharedArrayBuffer）或複製；預設：頁面有 cross-origin isolation 就共用（本機用 `VITE_ISOLATE=1 npm run dev` 送出那兩個標頭） |
 | `?helpers=n` | 幫手 Worker 個數（預設依 CPU 核數） |
-| `?core=old` | 載入凍結的舊版（`src/legacy`，整個陣列放在主執行緒），並排比較用；確認新版沒問題後會移除 |
 
 ## 檔案（新核心，plan v24）
 
@@ -82,33 +81,24 @@ npm run build      # 型別檢查 + 打包
 | `src/core/struct/` | 兩層結構標記：連通圖 `graph`、局部更新 `update`／`local`、名稱延續 `names` |
 | `src/core/history/` | 情境歷史（最多 50 步或 256 MB）、`diff`（和原始比） |
 | `src/core/mesh/` | chunk greedy mesh（`greedy`、`faces`）、排程 `planner`、點選 `pick`、切面 `slice`、箭頭 `handles` |
+| `src/core/io/vti.ts` | `.vti` 讀取（各種編碼、zlib、比例陣列＋FieldData） |
 | `src/core/io/export.ts` | 逐 16 層讀磚寫 `.vti`／`.npy`（不需要整個密集陣列） |
 | `src/core/worker/` | 唯一寫入者 owner Worker（寫入依序、讀取在讓出點插隊）、幫手池（mesh 工作，複製或共用模式）、protocol |
 | `src/core/client.ts` | 主執行緒的 `VoxelClient`：顯示視窗（模型 ±24 ∪ 內容 ±8）座標換算只在這裡、事件 `state`／`structs`／`meshes`／`summary` |
 | `src/pages/Section3D/voxel.ts` | `voxelClient()` 單例，讀 `?shared`、`?helpers` |
-| `scripts/checks/` | `npm run check -- store|struct|mesh|threads N|edit N`：新核心和舊版逐格對照 |
+| `scripts/checks/` | `npm run check -- store|threads N`：磚與歷史的不變量、四種 Worker 組合逐步相同、取消與插隊查詢 |
 | `bench/` | `bench/index.html` 量測頁；結果在 `bench/results/` |
 
-## 檔案（舊版，`?core=old`，在 `src/legacy` 與 `src/volume`）
+## 檔案（畫面，`src/pages/Section3D`）
 
 | 檔案 | 內容 |
 | --- | --- |
-| `src/volume/kernel.ts` | 核心規則：加、拿、搬（舊 policy）；相鄰材質規則的 `canTake`、`shellFlood`（整圈薄層）、`simGrowRow`（一排的一維模擬，試算與裁切範圍用）、薄層查表 |
-| `src/volume/volume.ts` | Volume、材質、範例 `demoVolume(scale)`、`growMask`／`translateMask`／`setMaskMaterial`、`adjacentMasks`（相鄰材質規則的推拉與平移，逐排、可在裁切範圍裡算）、`linerTable`（薄層判定）、greedy mesh、結構標記與名稱延續（`relabel`、`relabelInPlace`） |
-| `src/volume/ops.ts` | `Op`（push／translate／material；UI 產生的帶 `policy: 'adjacent'` 與當時固定的結構 `locks`）、`applyOp`／`replay`（純函式，整個陣列的對照版） |
-| `src/volume/preview.ts`、`apply.ts`、`patch.ts` | 一步只在外框裡算：裁切範圍（相鄰材質規則讀到哪裡就包到哪裡，不會把裁切邊當成模型邊界）、原地套用＋relabel、補丁（復原／重做原地貼） |
-| `src/volume/probe.ts` | 試算：誰會跟著、誰的厚度會變、這個方向最多還能做幾格與被誰擋（推拉＝每排一維模擬；平移＝前緣沿原始陣列掃） |
-| `src/volume/report.ts` | 一步的報告摘要；`stepEffects`：由補丁算每種鄰居跟著移動／變薄／變厚 |
-| `src/volume/workerCore.ts`、`worker.ts`、`client.ts` | Worker：原始（`base`）與目前（`cur`）兩本帳簿；load（結構分析）、fork、apply、derive（復原／重做）、probe、chunks、layer、preview、export、vti／npy 解碼 |
-| `src/volume/vti.ts` | `.vti` 讀（各種編碼、zlib、比例陣列＋FieldData）寫（UInt8 CellData；同格式寫回只重壓改到的 block） |
-| `src/pages/Section3D/editor.ts` | `useEditor`：一本帳簿、選取（同材質多選）、三個動作、試算、復原／重做／全部還原、鍵盤、載入 |
+| `src/pages/Section3D/editor.ts` | `useEditor`：透過 VoxelClient 操作、選取（同材質多選）、三個動作、試算、復原／重做／全部還原、鍵盤、載入 |
 | `src/pages/Section3D/index.tsx` | 版面（頂端列、左欄、中間 3D＋切面、右欄）、即時預覽 |
 | `src/pages/Section3D/ActionPanel.tsx`、`ChangeList.tsx`、`changes.ts`、`stepWords.ts` | 右欄的動作面板、「改了哪些」（和原始比的狀態清單）、一步的白話說明（純函式） |
 | `src/pages/Section3D/views.tsx`、`handles3d.ts` | `View3D`（收 client 的 chunk 網格：main／selection／preview 三層、輪廓線、箭頭、點選走 `client.pick`）、`SliceView` |
 | `src/pages/Section3D/SliceZoom.tsx`、`sliceXf.ts`、`SliceOverlay.tsx` | 放大的切面（唯讀、可縮放平移、縮放列）、視圖變換的純函式（適合／對準／朝游標縮放）、切面上的十字與範圍框（和 `SliceView` 共用） |
 | `src/pages/Section3D/StructureList.tsx`、`UploadPanel.tsx`、`BusyBar.tsx` | 左欄、上傳（.vti 偵測確認／.npy）、計算中的膠囊（進度與取消） |
-| `scripts/bench.ts` | `npx vite-node scripts/bench.ts [load|step|probe|export] [scale ...]` |
-| `scripts/build-proto.mjs` | `node scripts/build-proto.mjs out.html`：esbuild 打成單一 .html（Worker 內嵌） |
 
 ## 大陣列
 

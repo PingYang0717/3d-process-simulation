@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
         output: {
           // three 只有載入檔案後的 3D／切面會用到（views.lazy.tsx），antd 另外一包方便快取
           manualChunks: {
-            three: ['three', 'three-mesh-bvh'],
+            three: ['three'],
             antd: ['antd', '@ant-design/icons'],
           },
         },

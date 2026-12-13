@@ -348,7 +348,8 @@ async function earlyChecks() {
     const full = layerOf(p, 'main');
     const diff = [...early].filter(([k, h]) => full.get(k) !== h).length;
     const before = finalAt >= 0 && finalAt < replyAt;
-    if (ok(before && early.size > 0 && !diff, `主圖層 final ${finalAt < 0 ? '沒有' : (finalAt - t0).toFixed(0) + ' ms'}、回覆 ${(replyAt - t0).toFixed(0)} ms；提早送 ${early.size} 塊、和全量重建不同 ${diff} 塊`))
+    const early1 = timing(before, `主圖層 final 早於回覆（final ${finalAt < 0 ? '沒有' : (finalAt - t0).toFixed(0) + ' ms'}、回覆 ${(replyAt - t0).toFixed(0)} ms）`);
+    if (ok(finalAt >= 0 && early.size > 0 && !diff, `主圖層 final ${finalAt < 0 ? '沒有' : (finalAt - t0).toFixed(0) + ' ms'}、回覆 ${(replyAt - t0).toFixed(0)} ms；提早送 ${early.size} 塊、和全量重建不同 ${diff} 塊`) && early1)
       pass(`×3 fin 平移 1：主圖層 ${(finalAt - t0).toFixed(0)} ms 送齊，早於回覆 ${(replyAt - t0).toFixed(0)} ms；提早送的 ${early.size} 個網格塊和全量重建相同`);
     p.c.dispose();
   }

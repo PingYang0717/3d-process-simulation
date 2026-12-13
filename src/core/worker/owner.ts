@@ -3,7 +3,7 @@
 // 交易提交之後的名牌更新也分段讓出，但不可取消；「套用名牌 → 歷史 → 發布」不讓出。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
 import { demoComplexVolume, demoVolume } from '../demo';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
-import { type MoveOp, blockKey, runOp } from '../edit/engine';
+import { type MoveOp, blockKey, runOp, runSync } from '../edit/engine';
 import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
 import { diffSummarySteps, structureChanges } from '../history/diff';
@@ -202,6 +202,18 @@ export class Owner {
     return this.busy || this.writes.length > 0 || !!this.session;
   }
 
+  /** 自動修正（原計畫 5.4）：名牌換成從頭重建的、名字沿用；重新發布結構清單、重建選取圖層，再對一次答案。 */
+  private repairStructs(v: number, detail: string) {
+    this.doc.repairStructs();
+    const again = runSync(verifySteps(this.doc, Infinity));
+    this.resolveSelection();
+    this.rebuildAll('selection', null);
+    this.publishStructs(true);
+    this.emitState();
+    if (!again.ok) console.error(`名牌自動修正後仍不一致：版本 ${v}；${again.detail}`);
+    this.emit({ event: 'structCheck', version: v, ok: again.ok, detail: again.ok ? `已自動修正（${detail}）` : `自動修正後仍不一致：${again.detail}` });
+  }
+
   private async maybeVerify() {
     if (!this.structsReady || this.verifying || this.verifiedVersion === this.doc.version) return;
     // 還沒閒下來（有寫入、預覽工作階段、幫手還有工作）：再等一輪
@@ -223,6 +235,7 @@ export class Owner {
           this.verifiedVersion = v;
           if (!r.value.ok) console.error(`名牌對答案不一致：版本 ${v}；${r.value.detail}；最近一步 ${this.lastOp || '（載入）'}`);
           this.emit({ event: 'structCheck', version: v, ok: r.value.ok, detail: r.value.detail });
+          if (!r.value.ok && STRUCT_VERIFY.repair) this.repairStructs(v, r.value.detail);
           return;
         }
         await tick();

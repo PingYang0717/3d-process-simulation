@@ -6,6 +6,7 @@ import { type BrickTable, contentBox } from './store/table';
 import { type BrickChange, Txn } from './store/txn';
 import { type Scenario, type Step, disposeScenario, newScenario, pushStep, redo, resetChanges, stepBytes, undo } from './history/history';
 import { type SInfo, type StructPatch, Structures } from './struct/graph';
+import { rebuildPatch } from './struct/repair';
 import { updateStats, updateStructures } from './struct/update';
 import { type MoveOp, type Progress, blockKey, runOp, runSync, tagSelection } from './edit/engine';
 import { Overlay } from './edit/overlay';
@@ -251,13 +252,37 @@ export class Doc {
   undo(): Step<StructPatch> | null {
     const s = undo(this.scen, this.pool);
     if (s?.structPatch) this.st.revert(s.structPatch);
+    else if (s) this.rebuildStale(s.changes.map((c) => ({ brick: c.brick, pre: c.after, post: c.before })));
     return s;
   }
 
   redo(): Step<StructPatch> | null {
     const s = redo(this.scen, this.pool);
     if (s?.structPatch) this.st.reapply(s.structPatch);
+    else if (s) this.rebuildStale(s.changes.map((c) => ({ brick: c.brick, pre: c.before, post: c.after })));
     return s;
+  }
+
+  /**
+   * 名牌自動修正（plan v26 W3，原計畫 5.4）：換成從頭重建的分組，名字沿用。
+   * 歷史裡每一步的名牌補丁是相對於舊名牌的，全部標成過期（復原／重做到那一步時從頭重建）。
+   */
+  repairStructs(): StructPatch {
+    const p = rebuildPatch(this.st, this.scen.cur, null);
+    this.st.reapply(p);
+    this.staleHistory();
+    return p;
+  }
+
+  /** 名牌補丁過期的一步：表已經換了，名牌從頭重建、名字從換之前的沿用。之後其他步的補丁也跟著過期（結構 id 換了）。 */
+  private rebuildStale(changed: { brick: Vec3; pre: number; post: number }[]) {
+    this.st.reapply(rebuildPatch(this.st, this.scen.cur, changed));
+    this.staleHistory();
+  }
+
+  private staleHistory() {
+    for (const s of this.scen.undo) s.structPatch = null;
+    for (const s of this.scen.redo) s.structPatch = null;
   }
 
   /** 全部還原（也是一步，可以復原）：資料換回原始，名牌換回載入時的樣子。 */

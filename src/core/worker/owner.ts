@@ -17,31 +17,20 @@ import { unpackLabels } from '../struct/local';
 import { type Box, type PushOp, type Vec3, B, BS, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
-  type Cancel,
   type LoadInfo,
   type LoadRequest,
   type MaterialName,
-  type OwnerEvent,
   type Request,
-  type Response,
   type StepReply,
   type ViewRequest,
-  WRITES,
-  isCancel,
-  transferables,
 } from './protocol';
 import { type Port, tick } from './transport';
 import { ownerStats } from './stats';
 import { Meshes } from './meshes';
 import { Preview } from './preview';
+import { Queue } from './queue';
 import { Publish } from './publish';
 import { Verifier } from './verifier';
-
-class Cancelled extends Error {
-  constructor() {
-    super('cancelled');
-  }
-}
 
 /** 一個 labelBricks 工作幾塊磚。 */
 const LABEL_BATCH = 128;
@@ -64,44 +53,47 @@ export class Owner {
   /** 原始檔案（匯出用）。 */
   file: ArrayBuffer | null = null;
 
-  // 排程
-  private writes: Request[] = [];
-  private busy = false;
-  private current: Request | null = null;
-  private cancelled = new Set<number>();
-  private deferred: Request[] = [];
+  private readonly queue: Queue;
   readonly verifier: Verifier;
   private readonly meshes: Meshes;
   private readonly publish: Publish;
   private readonly preview: Preview;
 
   constructor(
-    private port: Port,
+    port: Port,
     opts: OwnerOptions,
   ) {
     this.doc = new Doc((id) => this.names.get(id) ?? `材質 ${id}`, opts.shared);
     this.pool = opts.makePool(this.doc.pool.shared ? this.doc.pool : null);
+    this.queue = new Queue(port, {
+      version: () => this.doc.version,
+      write: (r) => this.write(r),
+      query: (type, p) => this.query(type, p),
+      deferSetView: () => this.meshes.earlyPending,
+      afterWrite: (r) => this.verifier.noteOp(r.type, r.payload, this.preview.pvOp),
+      idle: () => this.verifier.arm(),
+    });
     this.meshes = new Meshes({
       doc: this.doc,
       pool: this.pool,
-      emit: (e) => this.emit(e),
+      emit: (e) => this.queue.emit(e),
       view: () => this.view,
       selIds: () => this.selIds,
       structsReady: () => this.publish.structsReady,
       hasSession: () => !!this.preview.session,
     });
-    this.publish = new Publish({ doc: this.doc, pool: this.pool, emit: (e) => this.emit(e), dims: () => this.dims, chunkSize: () => this.meshes.planner.n });
+    this.publish = new Publish({ doc: this.doc, pool: this.pool, emit: (e) => this.queue.emit(e), dims: () => this.dims, chunkSize: () => this.meshes.planner.n });
     this.preview = new Preview({
       doc: this.doc,
-      yieldPoint: (id) => this.yieldPoint(id),
+      yieldPoint: (id) => this.queue.yieldPoint(id),
       meshes: this.meshes,
     });
     this.verifier = new Verifier({
       doc: this.doc,
       pool: this.pool,
-      emit: (e) => this.emit(e),
+      emit: (e) => this.queue.emit(e),
       structsReady: () => this.publish.structsReady,
-      interrupted: () => this.busy || this.writes.length > 0 || !!this.preview.session,
+      interrupted: () => this.queue.active || !!this.preview.session,
       repaired: () => {
         this.resolveSelection();
         this.meshes.rebuildAll('selection', null);
@@ -109,82 +101,7 @@ export class Owner {
         this.publish.emitState();
       },
     });
-    port.onMessage((m) => this.onMessage(m));
-  }
-
-  // ---------------------------------------------------------------- 訊息與排程
-
-  private onMessage(m: unknown) {
-    if (isCancel(m)) return this.cancel((m as Cancel).cancel);
-    const r = m as Request;
-    if (typeof r?.id !== 'number' || typeof r.type !== 'string') return;
-    if (WRITES.has(r.type)) {
-      if (r.type === 'previewTo') {
-        // 新的 previewTo 到了：排著的舊請求取消，正在算的也取消
-        this.writes = this.writes.filter((w) => {
-          if (w.type !== 'previewTo') return true;
-          this.reply({ id: w.id, ok: false, error: 'cancelled' });
-          return false;
-        });
-        if (this.current?.type === 'previewTo') this.cancelled.add(this.current.id);
-      }
-      this.writes.push(r);
-      void this.pump();
-    } else if (this.current?.type === 'previewTo' && r.type === 'slice' && (r.payload as { preview?: boolean })?.preview) this.deferred.push(r);
-    // 主圖層提早排的期間改顯示設定：等名牌更新完再做（避免主圖層一半新表、一半舊表）
-    else if (this.meshes.earlyPending && r.type === 'setView') this.deferred.push(r);
-    else void this.read(r);
-  }
-
-  private cancel(id: number) {
-    const i = this.writes.findIndex((w) => w.id === id);
-    if (i >= 0) {
-      this.writes.splice(i, 1);
-      this.reply({ id, ok: false, error: 'cancelled' });
-    } else if (this.current?.id === id) this.cancelled.add(id);
-  }
-
-  private async pump() {
-    if (this.busy) return;
-    this.busy = true;
-    while (this.writes.length) {
-      const r = this.writes.shift()!;
-      this.current = r;
-      try {
-        if (r.version !== undefined && r.version !== this.doc.version) throw new Error('stale');
-        const result = await this.write(r);
-        this.reply({ id: r.id, ok: true, result });
-      } catch (e) {
-        this.reply({ id: r.id, ok: false, error: e instanceof Cancelled ? 'cancelled' : String((e as Error)?.message ?? e) });
-        if (!(e instanceof Cancelled) && !(String(e).includes('stale'))) console.error(e);
-      }
-      this.current = null;
-      this.cancelled.delete(r.id);
-      this.verifier.noteOp(r.type, r.payload, this.preview.pvOp);
-      const d = this.deferred;
-      this.deferred = [];
-      for (const q of d) void this.read(q);
-    }
-    this.busy = false;
-    this.verifier.arm();
-  }
-
-  /** 讓出一次；被取消就丟出 Cancelled。 */
-  private async yieldPoint(id: number) {
-    await tick();
-    if (this.cancelled.has(id)) throw new Cancelled();
-  }
-
-  private reply(r: Response) {
-    this.port.post(r, r.ok ? transferables(r.result) : []);
-  }
-
-  private emit(e: OwnerEvent) {
-    this.port.post(e, e.event === 'meshes' ? transferables(e.chunks) : []);
-  }
-
-  private progress(id: number, phase: string, done: number, total: number, cancellable: boolean) {
-    this.port.post({ id, progress: { phase, done, total, cancellable } });
+    this.queue.listen();
   }
 
   // ---------------------------------------------------------------- 寫入
@@ -269,7 +186,7 @@ export class Owner {
     let info: unknown;
     const src = q.src;
     this.file = null;
-    this.progress(id, 'decode', 0, 1, false);
+    this.queue.progress(id, 'decode', 0, 1, false);
     if ('demo' in src) {
       const v = src.demo === 2 ? demoComplexVolume(src.scale ?? 1) : demoVolume(src.scale ?? 1);
       data = v.data;
@@ -310,7 +227,7 @@ export class Owner {
             100,
           )
           .then((b) => {
-            this.progress(id, 'build', ++doneBatches, total, false);
+            this.queue.progress(id, 'build', ++doneBatches, total, false);
             return b;
           }),
       );
@@ -335,7 +252,7 @@ export class Owner {
     // 磚內名牌：分批交給幫手
     t0 = performance.now();
     const slots = [...new Set(Array.from(t.cells).filter((c) => c >= 0))];
-    await this.labelSlots(slots, PRIORITY.full - 1, (done) => this.progress(id, 'labels', done, slots.length, false));
+    await this.labelSlots(slots, PRIORITY.full - 1, (done) => this.queue.progress(id, 'labels', done, slots.length, false));
     ms.labels = performance.now() - t0;
     t0 = performance.now();
     this.doc.st.build(t);
@@ -370,8 +287,8 @@ export class Owner {
       const g = runOp(ov, mop, tags, alive);
       let r = g.next();
       while (!r.done) {
-        this.progress(id, r.value.phase, r.value.done, r.value.total, true);
-        await this.yieldPoint(id);
+        this.queue.progress(id, r.value.phase, r.value.done, r.value.total, true);
+        await this.queue.yieldPoint(id);
         r = g.next();
       }
       this.doc.metrics.rulesMs = performance.now() - t0;
@@ -438,7 +355,7 @@ export class Owner {
       let r = g.next();
       let phases = 0;
       while (!r.done) {
-        this.progress(id, r.value.phase, r.value.done, r.value.total, false);
+        this.queue.progress(id, r.value.phase, r.value.done, r.value.total, false);
         if (++phases === testHooks.failStructsAt) {
           testHooks.failStructsAt = -1;
           throw new Error('test: structs failed');
@@ -489,16 +406,6 @@ export class Owner {
   }
 
   // ---------------------------------------------------------------- 唯讀查詢
-
-  private async read(r: Request) {
-    try {
-      if (r.version !== undefined && r.version !== this.doc.version) throw new Error('stale');
-      const result = await this.query(r.type, r.payload as Record<string, unknown>);
-      this.reply({ id: r.id, ok: true, result });
-    } catch (e) {
-      this.reply({ id: r.id, ok: false, error: String((e as Error)?.message ?? e) });
-    }
-  }
 
   private async query(type: string, p: Record<string, unknown>): Promise<unknown> {
     const doc = this.doc;
@@ -553,7 +460,7 @@ export class Owner {
       }
       case 'idle':
         // 對照用：等網格都送完
-        while (this.pool.pending() || this.busy || this.meshes.flushQueued) await new Promise((r) => setTimeout(r, 1));
+        while (this.pool.pending() || this.queue.working || this.meshes.flushQueued) await new Promise((r) => setTimeout(r, 1));
         return { version: doc.version };
     }
     throw new Error(`未知的查詢 ${type}`);

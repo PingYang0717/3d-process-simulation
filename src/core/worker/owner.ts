@@ -772,6 +772,9 @@ export class Owner {
 
   private dropChunk(layer: LayerId, key: number) {
     this.want[layer].delete(key);
+    // 已經算好、還在待送區的也拿掉：同一個事件裡同時有「新增 key」和「移除 key」時，前端先移除再新增，會留下這一塊
+    const ob = this.outbox[layer];
+    if (ob.chunks.length && ob.chunks.some((m) => m.key === key)) ob.chunks = ob.chunks.filter((m) => m.key !== key);
     if (this.present[layer].delete(key)) {
       this.outbox[layer].removed.push(key);
       this.queueFlush(layer);

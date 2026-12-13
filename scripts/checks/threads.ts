@@ -77,7 +77,10 @@ function sameDump(a: Dump, b: Dump) {
 }
 
 function sameMeshes(a: Probe, b: Probe): string | null {
-  if (a.meshes.size !== b.meshes.size) return `網格塊數 ${a.meshes.size} ≠ ${b.meshes.size}`;
+  if (a.meshes.size !== b.meshes.size) {
+    const only = (x: Probe, y: Probe) => [...x.meshes.keys()].filter((k) => !y.meshes.has(k));
+    return `網格塊數 ${a.meshes.size} ≠ ${b.meshes.size}（只有前者 ${only(a, b).join(',')}；只有後者 ${only(b, a).join(',')}）`;
+  }
   for (const [k, h] of a.meshes) if (b.meshes.get(k) !== h) return `網格塊 ${k} 不同`;
   return null;
 }

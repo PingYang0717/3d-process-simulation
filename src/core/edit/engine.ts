@@ -77,7 +77,7 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
   const a = axisOf(op.dir);
   const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
   // 排快取（ROW_CACHE）開著時不分段：分段的寫入不記排快取的寫入日誌
-  const batch = BATCH.on && !ROW_CACHE.on && op.kind === 'push' && op.n > 0 && tags.length === 1;
+  const batch = BATCH.on && !ROW_CACHE.on && op.kind === 'push' && tags.length === 1;
   while (done < steps && tags.length) {
     const cp = ov.checkpoint();
     onLevel?.(cp, done);

@@ -1,7 +1,8 @@
 // check struct（plan v25 工作包 1.3）：增量更新後的結構分組＝用同一張磚表從頭 st.build 的分組
 // （每個結構的片段集合、mat、count、bbox 相同；名字不比，名字有延續規則）。
 import type { Doc } from '../../src/core/doc';
-import { Structures } from '../../src/core/struct/graph';
+import { fragId } from '../../src/core/struct/graph';
+import { verifySteps } from '../../src/core/struct/verify';
 import { checkInvariants } from '../../src/core/history/history';
 import { type Model, DIRS, act, loadDoc, matName, randomAction } from './cases';
 import { isPending } from '../../src/core/doc';
@@ -10,33 +11,9 @@ import { updateStats, updateStructures, voteConfig } from '../../src/core/struct
 import type { Vec3 } from '../../src/core/types';
 import { ok, pass, rng, section } from './util';
 
-/** 增量的分組和從頭建的分組是否相同；回傳第一個不同的地方（空字串＝相同）。 */
+/** 增量的分組和從頭建的分組是否相同；回傳第一個不同的地方（空字串＝相同）。plan v26 W3 起用 src/core/struct/verify.ts。 */
 export function samePartition(doc: Doc): string {
-  const prev = doc.pool.onFree;
-  const fresh = new Structures(doc.pool, matName);
-  try {
-    fresh.build(doc.cur);
-  } finally {
-    doc.pool.onFree = prev;
-  }
-  const inc = doc.st;
-  if (inc.owner.size !== fresh.owner.size) return `片段數 增量 ${inc.owner.size} 重建 ${fresh.owner.size}`;
-  const map = new Map<number, number>();
-  for (const [f, id] of inc.owner) {
-    const fid = fresh.owner.get(f);
-    if (fid === undefined) return `片段 ${f} 在重建裡沒有`;
-    const m = map.get(id);
-    if (m === undefined) map.set(id, fid);
-    else if (m !== fid) return `增量的結構 ${inc.byId.get(id)?.comp.key} 在重建裡分成兩個`;
-  }
-  if (new Set(map.values()).size !== map.size) return '重建的一個結構在增量裡分成兩個';
-  if (map.size !== fresh.byId.size || map.size !== inc.byId.size || inc.order.length !== inc.byId.size) return `結構數 增量 ${inc.byId.size}（清單 ${inc.order.length}）重建 ${fresh.byId.size}`;
-  for (const [id, fid] of map) {
-    const a = inc.byId.get(id)!.comp;
-    const b = fresh.byId.get(fid)!.comp;
-    if (a.mat !== b.mat || a.count !== b.count || JSON.stringify(a.bbox) !== JSON.stringify(b.bbox)) return `${a.key}：增量 ${a.mat}/${a.count}/${JSON.stringify(a.bbox)} 重建 ${b.mat}/${b.count}/${JSON.stringify(b.bbox)}`;
-  }
-  return '';
+  return runSync(verifySteps(doc)).detail;
 }
 
 function randomRun(name: string, model: Model, seed: number, steps: number) {
@@ -80,6 +57,49 @@ export function run(_args: string[]) {
   voteCheck('簡單範例 ×1', { demo: 1, scale: 1 }, 505, 30);
   voteCheck('複雜範例 ×1', { demo: 2, scale: 1 }, 606, 30);
   voteCheck('簡單範例 ×3', { demo: 1, scale: 3 }, 707, 6);
+  breakCheck();
+}
+
+/** plan v26 W3：測試專用的方式把 doc.st 弄壞（拆成兩個、兩個併成一個），verifySteps 要回報不一致並指出是哪個結構。 */
+function breakCheck() {
+  section('struct：弄壞名牌，對答案要抓得到（plan v26 W3）');
+  for (const m of [
+    { demo: 1, scale: 1 },
+    { demo: 2, scale: 1 },
+  ] as Model[]) {
+    // 拆：片段最多的結構，一半的片段改歸一個新結構
+    {
+      const doc = loadDoc(m);
+      const st = doc.st;
+      const s = [...st.byId.values()].reduce((a, b) => (b.bricks.size > a.bricks.size ? b : a));
+      const half = [...s.bricks.keys()].slice(0, Math.floor(s.bricks.size / 2));
+      const nid = st.nextId++;
+      const bricks = new Map(half.map((bk) => [bk, s.bricks.get(bk)!]));
+      for (const bk of half) s.bricks.delete(bk);
+      st.byId.set(nid, { id: nid, comp: { ...s.comp, key: 'broken' }, bricks, first: s.first });
+      st.order.push(nid);
+      for (const [bk, fis] of bricks) for (const fi of fis) st.owner.set(fragId(bk, fi), nid);
+      const r = runSync(verifySteps(doc));
+      if (ok(!r.ok && r.detail.includes(s.comp.key) && r.detail.includes('broken'), `demo ${m.demo} 拆成兩個：${r.ok ? '沒抓到' : r.detail}`)) pass(`demo ${m.demo} 把 ${s.comp.key} 拆成兩個：${r.detail}`);
+    }
+    // 併：同材質的兩個結構，第二個的片段全部改歸第一個
+    {
+      const doc = loadDoc(m);
+      const st = doc.st;
+      const byMat = new Map<number, number[]>();
+      for (const s of st.byId.values()) byMat.set(s.comp.mat, [...(byMat.get(s.comp.mat) ?? []), s.id]);
+      const pair = [...byMat.values()].find((ids) => ids.length >= 2)!;
+      const [a, b] = pair.map((id) => st.byId.get(id)!);
+      for (const [bk, fis] of b.bricks) {
+        a.bricks.set(bk, [...(a.bricks.get(bk) ?? []), ...fis]);
+        for (const fi of fis) st.owner.set(fragId(bk, fi), a.id);
+      }
+      st.byId.delete(b.id);
+      st.order = st.order.filter((id) => id !== b.id);
+      const r = runSync(verifySteps(doc));
+      if (ok(!r.ok && r.detail.includes(a.comp.key), `demo ${m.demo} 兩個併成一個：${r.ok ? '沒抓到' : r.detail}`)) pass(`demo ${m.demo} 把 ${b.comp.key} 併進 ${a.comp.key}：${r.detail}`);
+    }
+  }
 }
 
 /** plan v25 工作包 6.4：同一步分別用成對計數與逐格兩種投票路徑，傳給 nameByVotes 的 votes 陣列完全相同。 */

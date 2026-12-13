@@ -1,7 +1,7 @@
 // 兩層名牌的第二層（plan v24 §3.4、〈指導〉第 6 節）：片段（磚內名牌）跨磚相連成結構。
 // Structures 跟著 Scenario 走，不是全域單例。片段的編號＝磚座標的編碼 × 4096 ＋ 磚內第幾個片段。
 import type { Pool } from '../store/pool';
-import { type BrickTable, brickAt, forEachBrick } from '../store/table';
+import { type BrickTable, brickAt } from '../store/table';
 import { type Box, type Comp, type Vec3, AIR, B, BS, bkey, bkeyVec, scanKey, scanKeyVec } from '../types';
 import { type SlotLabels, fragAt, labelBrick, uniformLabels } from './local';
 import { initialNames } from './names';
@@ -52,11 +52,15 @@ export class Structures {
   keySeq = 1000;
   /** 磚內名牌（掛在槽位上）。 */
   private cache = new Map<number, SlotLabels>();
+  /** 唯讀共用另一份的磚內名牌快取（view）：缺的現算、不存。 */
+  private src: Structures | null = null;
 
   constructor(
     readonly pool: Pool,
     public matName: (id: number) => string,
+    hook = true,
   ) {
+    if (!hook) return;
     const prev = pool.onFree;
     pool.onFree = (slot) => {
       this.cache.delete(slot);
@@ -64,9 +68,20 @@ export class Structures {
     };
   }
 
+  /**
+   * 對答案用（plan v26 W3）：一份新的 Structures，唯讀共用 src 的磚內名牌快取。
+   * 不掛 pool.onFree、不寫進 src 的快取（缺的現算、用完就丟）。
+   */
+  static view(src: Structures): Structures {
+    const v = new Structures(src.pool, src.matName, false);
+    v.src = src;
+    return v;
+  }
+
   /** 磚內名牌：整塊同材質的磚直接給；一般磚第一次用到才算（或由幫手算好放進來）。 */
   labelsOf(code: number): SlotLabels {
     if (code < 0) return uniformLabels(-code - 1);
+    if (this.src) return this.src.cache.get(code) ?? labelBrick(this.pool.data(code));
     let l = this.cache.get(code);
     if (!l) {
       l = labelBrick(this.pool.data(code));
@@ -86,32 +101,63 @@ export class Structures {
 
   /** 全部重建（載入時）。 */
   build(t: BrickTable) {
+    const g = this.buildSteps(t, Infinity);
+    while (!g.next().done);
+  }
+
+  /** 全部重建，可讓出：每 yieldMs 讓出一次（對答案用；build 是一口氣跑完）。結果和 build 相同。 */
+  *buildSteps(t: BrickTable, yieldMs = 8): Generator<void, void> {
+    let ty = performance.now();
+    let nb = 0;
+    const due = () => (++nb & 63) === 0 && performance.now() - ty > yieldMs;
     this.byId.clear();
     this.owner.clear();
     this.order = [];
     const frags: { id: number; mat: number; count: number; box: Box; first: number }[] = [];
     const index = new Map<number, number>();
-    forEachBrick(t, (bx, by, bz, code) => {
-      if (code === -1) return;
-      const l = this.labelsOf(code);
-      const bk = bkey(bx, by, bz);
-      l.frags.forEach((f, fi) => {
-        index.set(fragId(bk, fi), frags.length);
-        frags.push({ id: fragId(bk, fi), mat: f.mat, count: f.count, box: globalBox(bx, by, bz, f.box), first: firstKey(bx, by, bz, f.first) });
-      });
-    });
+    const [sx, sy, sz] = t.size;
+    const [ox, oy, oz] = t.origin;
+    for (let z = 0, i = 0; z < sz; z++)
+      for (let y = 0; y < sy; y++)
+        for (let x = 0; x < sx; x++, i++) {
+          const code = t.cells[i];
+          if (code === -1) continue;
+          if (due()) {
+            yield;
+            ty = performance.now();
+          }
+          const bx = x + ox;
+          const by = y + oy;
+          const bz = z + oz;
+          const l = this.labelsOf(code);
+          const bk = bkey(bx, by, bz);
+          l.frags.forEach((f, fi) => {
+            index.set(fragId(bk, fi), frags.length);
+            frags.push({ id: fragId(bk, fi), mat: f.mat, count: f.count, box: globalBox(bx, by, bz, f.box), first: firstKey(bx, by, bz, f.first) });
+          });
+        }
     const uf = new UnionFind(frags.length);
-    forEachBrick(t, (bx, by, bz, code) => {
-      if (code === -1) return;
-      for (let a = 0; a < 3; a++) {
-        const nx = bx + (a === 0 ? 1 : 0);
-        const ny = by + (a === 1 ? 1 : 0);
-        const nz = bz + (a === 2 ? 1 : 0);
-        const nc = brickAt(t, nx, ny, nz);
-        if (nc === -1) continue;
-        this.joinFace(code, bkey(bx, by, bz), nc, bkey(nx, ny, nz), a, (p, q) => uf.union(index.get(p)!, index.get(q)!));
-      }
-    });
+    for (let z = 0, i = 0; z < sz; z++)
+      for (let y = 0; y < sy; y++)
+        for (let x = 0; x < sx; x++, i++) {
+          const code = t.cells[i];
+          if (code === -1) continue;
+          if (due()) {
+            yield;
+            ty = performance.now();
+          }
+          const bx = x + ox;
+          const by = y + oy;
+          const bz = z + oz;
+          for (let a = 0; a < 3; a++) {
+            const nx = bx + (a === 0 ? 1 : 0);
+            const ny = by + (a === 1 ? 1 : 0);
+            const nz = bz + (a === 2 ? 1 : 0);
+            const nc = brickAt(t, nx, ny, nz);
+            if (nc === -1) continue;
+            this.joinFace(code, bkey(bx, by, bz), nc, bkey(nx, ny, nz), a, (p, q) => uf.union(index.get(p)!, index.get(q)!));
+          }
+        }
     const groups = new Map<number, number[]>();
     for (let k = 0; k < frags.length; k++) {
       const r = uf.find(k);

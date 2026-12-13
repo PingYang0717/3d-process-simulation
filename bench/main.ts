@@ -97,6 +97,13 @@ $('run').onclick = async () => {
     result.shared = r.shared;
     result.helpers = r.helpers;
     log(`擁有者起來了：${r.shared ? '共用' : '複製'}模式、幫手 ${r.helpers} 個`);
+    // plan v26 W3：閒置時的名牌對答案（量測操作之間有閒置 2 秒才會跑）
+    const structChecks: { version: number; ok: boolean; detail: string }[] = [];
+    result.structChecks = structChecks;
+    c.on('structCheck', (e) => {
+      structChecks.push({ version: e.version, ok: e.ok, detail: e.detail });
+      if (!e.ok) log(`名牌對答案不一致：版本 ${e.version}；${e.detail}`);
+    });
     let meshes = 0;
     let quads = 0;
     /** 最後一個 main 圖層網格送達的時間（performance.now()）。 */
@@ -185,7 +192,8 @@ $('run').onclick = async () => {
           row([`拖曳：${op.name}（${legacy ? '每格都送' : '手停才送'}）`, d.releaseToReplyMs.toFixed(0), d.releaseToMainMeshMs.toFixed(0), `拖曳期間 previewTo ${d.previewRunsDuringDrag} 次、擁有者忙 ${d.ownerBusyDuringDragMs.toFixed(0)} ms（時間從放開算起）`]);
         }
     }
-    const m = (await c.metrics()) as { bytes: number; used: number; pool: { jobs: number; ms: Record<string, number> } };
+    const m = (await c.metrics()) as { bytes: number; used: number; pool: { jobs: number; ms: Record<string, number> }; owner?: Record<string, number> };
+    result.owner = m.owner;
     const mem = await memory();
     result.memory = { poolMB: r1(m.bytes / 2 ** 20), usedSlots: m.used, ...mem };
     result.helperJobs = { jobs: m.pool.jobs, ms: Object.fromEntries(Object.entries(m.pool.ms).map(([k, v]) => [k, r1(v)])) };

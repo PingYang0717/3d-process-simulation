@@ -94,9 +94,10 @@ function randomOp(r: ReturnType<typeof rng>, comps: Comp[]): PushOp {
 }
 
 export async function run(args: string[]) {
-  // 只跑 W2 的幾項（可重複幾次找時序問題）：ONLY_EARLY=次數
-  if (process.env.ONLY_EARLY) {
-    for (let i = 0; i < Number(process.env.ONLY_EARLY); i++) await earlyChecks();
+  // 只跑 plan v26 的幾項（可重複幾次找時序問題）：THREADS_ONLY=early|verify，THREADS_REPEAT=次數
+  const only = process.env.THREADS_ONLY;
+  if (only) {
+    for (let i = 0; i < Number(process.env.THREADS_REPEAT ?? 1); i++) await (only === 'early' ? earlyChecks() : verifyChecks());
     return;
   }
   const steps = Number(args[0] ?? 100);
@@ -240,6 +241,70 @@ export async function run(args: string[]) {
   await yieldingChecks();
   abortCheck();
   await earlyChecks();
+  await verifyChecks();
+}
+
+/** plan v26 W3：閒置時名牌對答案。 */
+async function verifyChecks() {
+  section('threads：閒置時名牌對答案（plan v26 W3）');
+  const env = { VOXEL_STRUCT_VERIFY: '1' };
+  const p = start({ name: '共用×2', shared: true, helpers: 2 }, env);
+  const ref = start({ name: '對照', shared: true, helpers: 2 });
+  const checks: { version: number; ok: boolean; detail: string; at: number }[] = [];
+  p.c.on('structCheck', (e) => checks.push({ ...e, at: performance.now() }));
+  await Promise.all([p, ref].map((q) => q.c.ready));
+  await Promise.all([p, ref].map((q) => q.c.load({ demo: 1, scale: 3 }, MATERIALS)));
+  const fin = p.c.structs().find((c) => c.mat === 3)!.key;
+  type M = { owner: { verifyRuns: number; verifyAborts: number; verifyMs: number } };
+  const met = async () => ((await p.c.metrics()) as M).owner;
+  const waitCheck = async (v: number, ms: number) => {
+    const t = performance.now();
+    while (performance.now() - t < ms) {
+      const c = checks.find((x) => x.version === v);
+      if (c) return c;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return null;
+  };
+  // 1. 一步之後閒置 2 秒：收到這個版本的 structCheck，ok 為真
+  {
+    const op: PushOp = { kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 };
+    await Promise.all([p, ref].map((q) => q.c.apply(op)));
+    const t = performance.now();
+    const c = await waitCheck(p.c.version, 15000);
+    const after = c ? c.at - t : -1;
+    if (ok(!!c && c.ok && after >= 1900, `版本 ${p.c.version}：${c ? `${after.toFixed(0)} ms 後收到 ok=${c.ok} ${c.detail}` : '沒收到 structCheck'}`))
+      pass(`一步之後閒置：${after.toFixed(0)} ms 後收到 structCheck，ok（驗證 ${(await met()).verifyMs.toFixed(0)} ms，含載入後那一次）`);
+  }
+  // 2. 驗證進行中送 pick 與寫入：pick 100 ms 內回覆、驗證放棄、寫入結果正確；之後新版本驗證 ok
+  {
+    const op: PushOp = { kind: 'push', keys: [fin], dir: [0, -1, 0], n: 1 };
+    await Promise.all([p, ref].map((q) => q.c.apply(op)));
+    await Promise.all([p, ref].map((q) => q.c.idle()));
+    const m0 = await met();
+    // 等驗證開始
+    const t = performance.now();
+    let m = m0;
+    while (m.verifyRuns === m0.verifyRuns && performance.now() - t < 10000) {
+      await new Promise((r) => setTimeout(r, 5));
+      m = await met();
+    }
+    const started = m.verifyRuns > m0.verifyRuns;
+    const tp = performance.now();
+    const hits = await p.c.pick({ origin: [200, -50, 150], dir: [0, 1, 0] });
+    const pickMs = performance.now() - tp;
+    const op2: PushOp = { kind: 'translate', keys: [fin], dir: [-1, 0, 0], n: 2 };
+    await Promise.all([p, ref].map((q) => q.c.apply(op2)));
+    const m1 = await met();
+    await Promise.all([p, ref].map((q) => q.c.idle()));
+    const [a, b] = await Promise.all([dump(p), dump(ref)]);
+    const same = sameDump(a, b);
+    const c = await waitCheck(p.c.version, 15000);
+    if (ok(started && pickMs < 100 && m1.verifyAborts > m0.verifyAborts && same && !!c?.ok, `驗證中：開始 ${started}、pick ${pickMs.toFixed(0)} ms（命中 ${hits.length}）、放棄 ${m1.verifyAborts - m0.verifyAborts} 次、寫入結果${same ? '相同' : '不同'}、新版本 ${c ? `ok=${c.ok}` : '沒收到'}`))
+      pass(`驗證進行中：pick ${pickMs.toFixed(0)} ms 回覆；送寫入後驗證放棄，寫入結果和沒開驗證的相同；新版本閒置後驗證 ok`);
+  }
+  p.c.dispose();
+  ref.c.dispose();
 }
 
 const layerOf = (p: Probe, layer: string) => new Map([...p.meshes].filter(([k]) => k.startsWith(layer + ':')));

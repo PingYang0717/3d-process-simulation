@@ -72,7 +72,14 @@ export interface SummaryEvent {
   undoable: number;
   redoable: number;
 }
-export type OwnerEvent = StateEvent | StructsEvent | MeshesEvent | SummaryEvent;
+/** 名牌對答案的結果（plan v26 W3）：擁有者閒置時從頭重建分組，和增量的名牌比。一致時也發。 */
+export interface StructCheckEvent {
+  event: 'structCheck';
+  version: number;
+  ok: boolean;
+  detail: string;
+}
+export type OwnerEvent = StateEvent | StructsEvent | MeshesEvent | SummaryEvent | StructCheckEvent;
 
 export interface MaterialName {
   id: number;

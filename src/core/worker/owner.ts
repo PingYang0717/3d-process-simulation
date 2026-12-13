@@ -18,6 +18,7 @@ import { assemble, type BuildBatch } from '../store/build';
 import type { BrickTable } from '../store/table';
 import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
+import { STRUCT_VERIFY, verifySteps } from '../struct/verify';
 import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
@@ -46,7 +47,7 @@ class Cancelled extends Error {
 /** 碰到的網格塊超過這麼多塊時，預覽不送網格、只回外框。 */
 const PREVIEW_MAX_CHUNKS = 64;
 /** 量測用（plan v26 W0）：擁有者實際開始算的 previewTo 次數、花在預覽規則上的時間（不含讓出）。'metrics' 查詢回傳。 */
-export const ownerStats = { previewRuns: 0, previewMs: 0 };
+export const ownerStats = { previewRuns: 0, previewMs: 0, verifyRuns: 0, verifyAborts: 0, verifyMs: 0 };
 /** 一次 meshes 事件最多幾個網格塊。 */
 const EVENT_CHUNKS = 32;
 /** 一個 labelBricks 工作幾塊磚。 */
@@ -107,6 +108,12 @@ export class Owner {
   private deferred: Request[] = [];
   /** 名牌更新期間主圖層讀的新磚表、已經提早排的網格塊（plan v26 W2）。 */
   private early: { table: BrickTable; keys: Set<number> } | null = null;
+  /** 名牌對答案（plan v26 W3）：閒置計時器、驗過的版本、是否正在驗、最近一步的操作（不一致時印出來）。 */
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private verifiedVersion = -1;
+  private verifying = false;
+  private lastOp = '';
+  private pvOp: { keys: string[]; kind: string; dir: Vec3; n: number } | null = null;
 
   constructor(
     private port: Port,
@@ -165,11 +172,65 @@ export class Owner {
       }
       this.current = null;
       this.cancelled.delete(r.id);
+      if (r.type !== 'previewTo') this.lastOp = r.type === 'apply' ? this.opText(r.payload) : r.type;
       const d = this.deferred;
       this.deferred = [];
       for (const q of d) void this.read(q);
     }
     this.busy = false;
+    this.armVerify();
+  }
+
+  private opText(p: unknown): string {
+    if ((p as { fromPreview?: boolean })?.fromPreview) return `apply 拖拉 ${JSON.stringify(this.pvOp)}`;
+    return `apply ${JSON.stringify(p)}`;
+  }
+
+  // ---------------------------------------------------------------- 名牌對答案（plan v26 W3）
+
+  /** 最後一個寫入完成後重設：連續閒置 STRUCT_VERIFY.idleMs 才開始。 */
+  private armVerify() {
+    if (!STRUCT_VERIFY.on) return;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      void this.maybeVerify();
+    }, STRUCT_VERIFY.idleMs);
+  }
+
+  private interrupted() {
+    return this.busy || this.writes.length > 0 || !!this.session;
+  }
+
+  private async maybeVerify() {
+    if (!this.structsReady || this.verifying || this.verifiedVersion === this.doc.version) return;
+    // 還沒閒下來（有寫入、預覽工作階段、幫手還有工作）：再等一輪
+    if (this.interrupted() || this.pool.pending()) return this.armVerify();
+    const v = this.doc.version;
+    const t0 = performance.now();
+    this.verifying = true;
+    ownerStats.verifyRuns++;
+    try {
+      const g = verifySteps(this.doc);
+      for (;;) {
+        // 有寫入或 previewStart 進來：放棄，下次閒置再驗（寫入結束時會重設計時器）
+        if (this.interrupted() || this.doc.version !== v) {
+          ownerStats.verifyAborts++;
+          return;
+        }
+        const r = g.next();
+        if (r.done) {
+          this.verifiedVersion = v;
+          if (!r.value.ok) console.error(`名牌對答案不一致：版本 ${v}；${r.value.detail}；最近一步 ${this.lastOp || '（載入）'}`);
+          this.emit({ event: 'structCheck', version: v, ok: r.value.ok, detail: r.value.detail });
+          return;
+        }
+        await tick();
+      }
+    } finally {
+      this.verifying = false;
+      ownerStats.verifyMs += performance.now() - t0;
+    }
   }
 
   /** 讓出一次；被取消就丟出 Cancelled。 */
@@ -227,6 +288,7 @@ export class Owner {
         this.endPreview();
         const q = p as { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 };
         this.session = new PreviewSession(this.doc, q);
+        this.pvOp = { keys: q.keys, kind: q.kind, dir: q.dir, n: 0 };
         return { version: this.doc.version };
       }
       case 'previewTo':
@@ -329,6 +391,7 @@ export class Owner {
     this.dims = dims;
     this.voxelsReady = true;
     this.structsReady = false;
+    this.verifiedVersion = -1;
     this.published.clear();
     this.planner = new MeshPlanner(chunkSizeFor(X * Y * Z));
     this.view.selection = [];
@@ -482,6 +545,7 @@ export class Owner {
     const s = this.session;
     if (!s || !s.valid) throw new Error('stale');
     ownerStats.previewRuns++;
+    if (this.pvOp) this.pvOp.n = q.n;
     const g = s.to(q.n);
     let t = performance.now();
     let r = g.next();

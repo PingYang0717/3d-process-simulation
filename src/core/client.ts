@@ -19,6 +19,7 @@ import {
   type ProgressInfo,
   type StateEvent,
   type StepReply,
+  type StructCheckEvent,
   type StructsEvent,
   type SummaryEvent,
   isEvent,
@@ -42,6 +43,7 @@ interface Events {
   structs: StructsEvent;
   meshes: MeshesEvent;
   summary: SummaryEvent;
+  structCheck: StructCheckEvent;
 }
 
 export interface CallOptions {
@@ -53,7 +55,7 @@ export interface CallOptions {
 export class VoxelClient {
   private seq = 0;
   private waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void; onProgress?: (p: ProgressInfo) => void }>();
-  private listeners: { [K in keyof Events]: Set<Listener<Events[K]>> } = { state: new Set(), structs: new Set(), meshes: new Set(), summary: new Set() };
+  private listeners: { [K in keyof Events]: Set<Listener<Events[K]>> } = { state: new Set(), structs: new Set(), meshes: new Set(), summary: new Set(), structCheck: new Set() };
   /** 視窗起點（核心座標）。 */
   origin: Vec3 = [0, 0, 0];
   state: ClientState | null = null;
@@ -125,6 +127,10 @@ export class VoxelClient {
       for (const c of e.upserted) this.comps.set(c.key, c);
       this.order = e.order;
       this.fire('structs', { ...e, upserted: e.upserted.map((c) => this.compOut(c)) });
+      return;
+    }
+    if (e.event === 'structCheck') {
+      this.fire('structCheck', e);
       return;
     }
     if (e.event === 'summary') {

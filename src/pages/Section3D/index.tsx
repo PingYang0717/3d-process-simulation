@@ -3,10 +3,11 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { Button, Divider, Dropdown, Modal, Segmented, Space, Spin, Tag, Tooltip, Typography } from 'antd';
 import { AimOutlined, DoubleRightOutlined, DownloadOutlined, RedoOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons';
 import { type Vec3, sameBBox } from './model';
-import { type Editor, type Op, type Tool, useEditor } from './editor';
+import { PreviewDrag } from './previewDrag';
+import { type Editor, type Tool, useEditor } from './editor';
 import { BusyBar } from './BusyBar';
 import { type LiveValue, useLive, useLiveValue } from '../../ui/liveValue';
-import type { Ghost, ViewMode, ViewPreset, View3DHandle } from './views';
+import type { Ghost, ViewMode, ViewPreset, View3DHandle } from './view3d/types';
 import { View3D, preloadViews } from './views.lazy';
 import { overlayOpen, typingIn, usePersisted } from '../../ui/persist';
 import { useEvent } from '../../ui/useEvent';
@@ -58,151 +59,33 @@ function HoverText({ live, idle }: { live: LiveValue<string | null>; idle: strin
 
 const voxelCount = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : `${(n / 1e3).toFixed(0)} K`);
 
-/** 手停多久才請擁有者算精確結果（plan v26 W1）。 */
-const PREVIEW_PAUSE_MS = 250;
-
-/**
- * 拖拉預覽（plan v24 §3.6；plan v26 W1）：按下箭頭開一個工作階段。拖的時候不送計算，3D 只畫示意（ghost）；
- * 格數停在同一個值 PREVIEW_PAUSE_MS 才送 to(n)。格數又變了：正在算的那一個取消（工作階段退回上一個做完的格數），重新計時。
- * 平移換了方向、換了結構就重開。放開：最後的 n 還沒算就先送，再「套用預覽」；示意留到這一步做完。
- */
+/** 拖拉預覽（狀態機在 previewDrag.ts）：建立一個 PreviewDrag，卸載時清掉計時器。 */
 function usePreviewDrag(ed: Editor, tooBig: LiveValue<boolean>, ghost: LiveValue<Ghost | null>) {
-  const st = useRef({
-    sig: '',
-    kind: 'push' as 'push' | 'translate',
-    dir: [0, 0, 0] as Vec3,
-    /** 目前拖到的格數。 */
-    n: 0,
-    inflight: false,
-    /** 正在算的那一個 to 的格數。 */
-    flyN: null as number | null,
-    pending: null as number | null,
-    /** 擁有者那邊工作階段目前所在的格數（最後一個算完的 to）；null＝還沒有。 */
-    exactN: null as number | null,
-    timer: null as ReturnType<typeof setTimeout> | null,
-  });
-  const sigOf = (op: Op) => (op.kind === 'material' ? '' : `${op.kind}|${op.keys.join(',')}|${op.dir.join()}`);
-  const nOf = (op: Op) => (op.kind === 'material' ? 0 : op.n);
-  const clearTimer = () => {
-    const S = st.current;
-    if (S.timer) clearTimeout(S.timer);
-    S.timer = null;
-  };
-  const showGhost = (n: number, exact: boolean, big = false) => {
-    const S = st.current;
-    ghost.set(n ? { kind: S.kind, dir: S.dir, n, exact, big } : null);
-  };
-  const send = (n: number) => {
-    const S = st.current;
-    S.inflight = true;
-    S.flyN = n;
-    const sig = S.sig;
-    ed.client.preview.to(n).then(
-      (r) => {
-        if (st.current.sig !== sig) return;
-        S.exactN = n;
-        tooBig.set(!r.meshed);
-        // 現在拖到的就是這一格：精確結果回來了（被擋住時示意縮回做得到的格數）
-        if (S.n === n) {
-          const done = Math.sign(n) * r.done;
-          showGhost(done, r.meshed, !r.meshed);
-        }
-      },
-      () => {},
-    ).finally(() => {
-      S.inflight = false;
-      S.flyN = null;
-      if (S.sig === sig && S.pending !== null) {
-        const p = S.pending;
-        S.pending = null;
-        if (p !== S.exactN) send(p);
-      }
-    });
-  };
-  const stop = (keepGhost = false) => {
-    const S = st.current;
-    clearTimer();
-    if (!S.sig) return;
-    S.sig = '';
-    S.pending = null;
-    S.exactN = null;
-    S.n = 0;
-    tooBig.set(false);
-    if (!keepGhost) ghost.set(null);
-    ed.setDragging(false);
-  };
-  /** 拖拉中：op＝null 收掉。 */
-  const move = (op: Op | null) => {
-    const S = st.current;
-    if (!op || op.kind === 'material') {
-      if (S.sig) ed.client.preview.cancel();
-      stop();
-      return;
-    }
-    const sig = sigOf(op);
-    if (sig !== S.sig) {
-      // 新的工作階段（擁有者依序處理：start 一定在之後的 to 前面）
-      if (S.inflight) ed.client.preview.abortTo();
-      clearTimer();
-      S.sig = sig;
-      S.kind = op.kind;
-      S.dir = op.dir;
-      S.exactN = null;
-      S.pending = null;
-      S.n = 0;
-      ed.setDragging(true);
-      void ed.client.preview.start({ keys: op.keys, kind: op.kind, dir: op.dir }).catch(() => {});
-    }
-    const n = nOf(op);
-    if (n === S.n) return;
-    S.n = n;
-    clearTimer();
-    S.pending = null;
-    if (n === S.exactN && !S.inflight) {
-      // 回到剛算過的格數：預覽圖層就是它
-      showGhost(n, !tooBig.get(), tooBig.get());
-      return;
-    }
-    showGhost(n, false);
-    if (S.inflight && S.flyN !== n) ed.client.preview.abortTo();
-    S.timer = setTimeout(() => {
-      S.timer = null;
-      if (S.n !== n) return;
-      if (S.inflight) S.pending = n;
-      else send(n);
-    }, PREVIEW_PAUSE_MS);
-  };
-  /** 放開：同一個工作階段就提交它；要先問（會整個消失）或沒有工作階段就照一般的方式。 */
-  const release = async (op: Op) => {
-    const S = st.current;
-    clearTimer();
-    const same = S.sig && S.sig === sigOf(op);
-    if (!same) {
-      if (S.sig) ed.client.preview.cancel();
-      stop();
-      void ed.commitAsk(op);
-      return;
-    }
-    // 內縮：先確認會不會讓結構整個消失（試算還沒有就當場要）
-    const v = await ed.vanishCheck(op);
-    if (S.sig !== sigOf(op)) return; // 等試算的時候已經開始下一次拖拉
-    if (v) {
-      ed.client.preview.cancel();
-      stop();
-      ed.askVanish(op, v);
-      return;
-    }
-    const n = nOf(op);
-    // 最後的 n 還沒算（也不是正在算的那一個）就先送；擁有者依序處理，提交一定在它之後
-    if (S.exactN !== n && S.flyN !== n) void ed.client.preview.to(n).catch(() => {});
-    S.pending = null;
-    // 示意留到這一步做完（主圖層換成新結果）
-    stop(true);
-    void ed.commitPreview(op).finally(() => {
-      if (!st.current.sig) ghost.set(null);
-    });
-  };
-  return { move, release };
+  const edRef = useRef(ed);
+  edRef.current = ed;
+  const drag = useMemo(
+    () =>
+      new PreviewDrag({
+        preview: {
+          start: (q) => edRef.current.client.preview.start(q),
+          to: (n) => edRef.current.client.preview.to(n),
+          abortTo: () => edRef.current.client.preview.abortTo(),
+          cancel: () => edRef.current.client.preview.cancel(),
+        },
+        setDragging: (on) => edRef.current.setDragging(on),
+        setGhost: (g) => ghost.set(g),
+        setTooBig: (on) => tooBig.set(on),
+        getTooBig: () => tooBig.get(),
+        commitAsk: (op) => edRef.current.commitAsk(op),
+        commitPreview: (op) => edRef.current.commitPreview(op),
+        vanishCheck: (op) => edRef.current.vanishCheck(op),
+        askVanish: (op, v) => edRef.current.askVanish(op, v),
+        timers: { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
+      }),
+    [ghost, tooBig],
+  );
+  useEffect(() => () => drag.dispose(), [drag]);
+  return drag;
 }
 
 function Brand() {

@@ -1,0 +1,36 @@
+{
+ "sub": "commit",
+ "scale": 3,
+ "early": true,
+ "shared": true,
+ "helpers": 2,
+ "depth": "default",
+ "at": "2026-12-13T05:33:03.367Z",
+ "node": "v22.23.4",
+ "result": [
+  {
+   "name": "fin 平移 1",
+   "replyMs": 713.9,
+   "mainMeshMs": 714.2,
+   "structMs": 228.5
+  },
+  {
+   "name": "fin 平移 8",
+   "replyMs": 935.1,
+   "mainMeshMs": 956,
+   "structMs": 187.6
+  },
+  {
+   "name": "fin 側面外推 8",
+   "replyMs": 633.3,
+   "mainMeshMs": 653.5,
+   "structMs": 154
+  },
+  {
+   "name": "複雜 最大結構 外推 8",
+   "replyMs": 1650.8,
+   "mainMeshMs": 1524.5,
+   "structMs": 340.4
+  }
+ ]
+}

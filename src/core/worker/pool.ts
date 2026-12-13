@@ -123,21 +123,22 @@ export class WorkerPool extends BasePool {
   }
 
   protected pump() {
-    if (this.later) return;
     for (;;) {
       if (!this.queue.length) return;
-      if (PUMP_BUDGET.ms > 0 && this.spent >= PUMP_BUDGET.ms) {
-        this.later = setTimeout(() => {
-          this.later = null;
-          this.spent = 0;
-          this.pump();
-        }, 0);
-        return;
-      }
+      // 這一輪的 prep 時間用完了：計時器已經排好，到下一輪歸零並續派
+      if (PUMP_BUDGET.ms > 0 && this.spent >= PUMP_BUDGET.ms) return;
       // 手上工作最少的幫手；都滿了就等
       let h = 0;
       for (let i = 1; i < this.load.length; i++) if (this.load[i] < this.load[h]) h = i;
       if (this.load[h] >= HELPER_DEPTH.n) return;
+      // 一輪的開頭（這一輪第一次要 prep 之前）排一個計時器，負責歸零與續派
+      if (PUMP_BUDGET.ms > 0 && !this.later) {
+        this.later = setTimeout(() => {
+          this.later = null;
+          this.spent = 0;
+          if (this.queue.length) this.pump();
+        }, 0);
+      }
       const q = this.queue.shift()!;
       let prep: Prepared<JobKind> | null;
       const p0 = performance.now();

@@ -425,7 +425,8 @@ async function earlyChecks() {
 /** plan v25 工作包 5.4／5.5：讓出期間的唯讀查詢、寫入排隊、做到一半取消（預覽與非預覽）。×3 簡單範例。 */
 async function yieldingChecks() {
   section('threads：讓出期間（×3 fin 平移 1；plan v25 工作包 5.5）');
-  const p = start({ name: '複製×2', shared: false, helpers: 2 });
+  // 幫手數預設 2；VOXEL_CHECK_HELPERS 只給量測（plan v27 R7 的網格）用
+  const p = start({ name: '複製×2', shared: false, helpers: Number(process.env.VOXEL_CHECK_HELPERS ?? 2) });
   await p.c.ready;
   await p.c.load({ demo: 1, scale: 3 }, MATERIALS);
   await p.c.idle();

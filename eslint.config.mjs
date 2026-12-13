@@ -11,7 +11,7 @@ export default tseslint.config(
     },
   },
   {
-    // react-hooks 只管畫面層；套到 src/core/ 會把 useBuf 這類名稱誤判成 hook
+    // react-hooks 只管畫面層；套到 src/core/ 會把 use 開頭的一般函式誤判成 hook
     files: ['src/pages/**', 'src/ui/**'],
     plugins: { 'react-hooks': hooks },
     rules: hooks.configs.recommended.rules,

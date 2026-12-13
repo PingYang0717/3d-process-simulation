@@ -410,10 +410,8 @@ function* shrink1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows)
 
 // ---------------------------------------------------------------- plan v26 W4：推多格時分段一次算
 
-/**
- * 模組開關。on：單選的外推／內縮每一段一次算完；assert：每一段做完後用逐格路徑從段的起點
- * 重做同樣格數，逐磚比對內容、標記、外框，並確認每一格的排都和段的第一格（移過）相同、F 相同（測試用，很慢）。
- */
+// 開關在 flags.batch（分段一次算）與 flags.batchAssert（每一段做完後用逐格路徑從段的起點重做同樣格數，
+// 逐磚比對內容、標記、外框，並確認每一格的排都和段的第一格（移過）相同、F 相同；測試用，很慢）。
 /** 測試與量測用：統計（bench 用）：分段做了幾段、幾格；推算段長時多讀了幾格。 */
 export const batchStats = { segs: 0, steps: 0, reads: 0, fallback: 0 };
 
@@ -558,7 +556,7 @@ export function* pushK(ov: Overlay, id: number, a: number, s: number, grow: bool
   const rows = yield* pushCuts(ov, id, a, s, rec);
   try {
     const { all, order, nStruct, wq, wa, wc, cp } = rows;
-  const wr = newWalkOut();
+    const wr = newWalkOut();
     if (!nStruct) return 0;
     const [e0, e1] = edges(ov, a);
     const E = s > 0 ? e1 : e0;

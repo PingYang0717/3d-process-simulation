@@ -1,6 +1,7 @@
 // 暫存層（plan v24 §3.5）：在磚表上面蓋一層「寫到才複製」的磚，推拉的規則只讀寫這一層。
 // 另外每格一個選取標記（第幾個選到的結構＋1），跟著資料一起移動。checkpoint／rollback 可以疊好幾層（預覽往回拖用）。
 import type { Pool } from '../store/pool';
+import type { OverlayView } from '../store/overlayView';
 import { type BrickTable, brickAt, contentBox } from '../store/table';
 import { type Box, type Vec3, AIR, B, BMASK, BS, BSHIFT, bkey, bkeyVec } from '../types';
 import type { Txn } from '../store/txn';
@@ -16,7 +17,7 @@ interface Level {
 
 const idx = (x: number, y: number, z: number) => (((z & BMASK) << BSHIFT) + (y & BMASK)) * B + (x & BMASK);
 
-export class Overlay {
+export class Overlay implements OverlayView {
   /** 寫過的磚（私有的複本）。 */
   readonly data = new Map<number, Uint8Array>();
   /** 有選取標記的磚。 */

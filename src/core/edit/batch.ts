@@ -2,7 +2,7 @@
 import { isEmpty } from '../types';
 import type { Overlay } from './overlay';
 import { getA, rowU, rowW, setA, setTagA, tagA } from './axis';
-import { type Rows, due, edges, pushCuts, releaseRows, rowStats } from './cuts';
+import { type Rows, RowPlan, VisitLog, due, edges, pushCuts, releaseRows, rowStats } from './cuts';
 import { type CpArena, newWalkOut, walk } from './walk';
 
 // ---------------------------------------------------------------- plan v26 W4：推多格時分段一次算
@@ -25,7 +25,7 @@ export const batchStats = { segs: 0, steps: 0, reads: 0, fallback: 0 };
  * F 在段內不變：結構的排從切口外走到邊界看到的序列不變（外推只多了空氣、內縮只拿掉自己的格子）。
  * 回傳段長 k（1..kMax）。讀格子都在段起點的暫存層上（還沒寫）。
  */
-export function segmentLen(ov: Overlay, id: number, a: number, s: number, grow: boolean, rows: Rows, rec: number[], kMax: number): number {
+export function segmentLen(ov: Overlay, id: number, a: number, s: number, grow: boolean, rows: Rows, rec: VisitLog, kMax: number): number {
   const { all, order, nStruct, F } = rows;
   let k = kMax;
   const reads0 = ov.reads;
@@ -43,10 +43,10 @@ export function segmentLen(ov: Overlay, id: number, a: number, s: number, grow: 
           break;
         }
     }
-  for (let j = 0; j < rec.length && k > 1; j += 4) {
-    const nr = rec[j + 1];
-    const L = rec[j + 2];
-    const ok = rec[j + 3] === 1;
+  for (let j = 0; j < rec.count && k > 1; j++) {
+    const nr = rec.nr(j);
+    const L = rec.L(j);
+    const ok = rec.ok(j);
     const c2 = all.get(nr);
     const out = c2 === undefined ? 0 : s * (L - c2);
     // 一定不變的（不必讀）：外推成功的；nr 跟著動、L 在它切口外側的失敗
@@ -149,52 +149,14 @@ function writeRowK(ov: Overlay, cp: CpArena, a: number, u: number, w: number, c:
  * 這時暫存層沒有寫。
  */
 export function* pushK(ov: Overlay, id: number, a: number, s: number, grow: boolean, kMax: number): Generator<void, number> {
-  const rec: number[] = [];
+  const rec = new VisitLog();
   const rows = yield* pushCuts(ov, id, a, s, rec);
   try {
-    const { all, order, nStruct, wq, wa, wc, cp } = rows;
-    const wr = newWalkOut();
-    if (!nStruct) return 0;
-    const [e0, e1] = edges(ov, a);
-    const E = s > 0 ? e1 : e0;
-    const plan: number[] = [];
-    for (let k = 0; k < order.length; k++) {
-      if ((k & 255) === 255 && due()) {
-        yield;
-      }
-      const r = order[k];
-      const c = all.get(r)!;
-      let q: number;
-      let air: number;
-      let cp0: number;
-      let cn: number;
-      if (k < nStruct) {
-        q = wq[k];
-        air = wa[k];
-        cp0 = wc[2 * k];
-        cn = wc[2 * k + 1];
-      } else {
-        q = walk(ov, a, rowU(r), rowW(r), c, s, id, e0, e1, null, cp, wr);
-        air = wr.air;
-        cp0 = wr.cp0;
-        cn = wr.n;
-      }
-      rowStats.cells += Math.abs(q - c);
-      // 碰到自己、或最外面的空格不是邊界外那一格：不是「一條無限長的線」，照逐格做
-      if (air !== E || q !== E + s) {
-        batchStats.fallback++;
-        return 0;
-      }
-      plan.push(r, cp0, cn);
-    }
+    if (!rows.nStruct) return 0;
+    const plan = yield* planRows(ov, id, a, s, rows);
+    if (!plan) return 0;
     const k = kMax > 1 ? segmentLen(ov, id, a, s, grow, rows, rec, kMax) : 1;
-    for (let p = 0; p < plan.length; p += 3) {
-      if ((p % 768) === 765 && due()) {
-        yield;
-      }
-      const r = plan[p];
-      writeRowK(ov, cp, a, rowU(r), rowW(r), all.get(r)!, plan[p + 1], plan[p + 2], s, k, grow);
-    }
+    yield* writeRows(ov, a, s, k, grow, rows, plan);
     batchStats.segs++;
     batchStats.steps += k;
     return k;
@@ -203,13 +165,13 @@ export function* pushK(ov: Overlay, id: number, a: number, s: number, grow: bool
   }
 }
 
-/** pushK 的前半：走旁邊的排、確認每一排都是「一條無限長的線」。回傳每排 [排, 變化點起點, 筆數]；null＝要照逐格做。 */
-function* planRows(ov: Overlay, id: number, a: number, s: number, rows: Rows): Generator<void, number[] | null> {
+/** pushK、translateK 的前半：走旁邊的排、確認每一排都是「一條無限長的線」。回傳每排的寫入計畫；null＝要照逐格做。 */
+function* planRows(ov: Overlay, id: number, a: number, s: number, rows: Rows): Generator<void, RowPlan | null> {
   const { all, order, nStruct, wq, wa, wc, cp } = rows;
   const wr = newWalkOut();
   const [e0, e1] = edges(ov, a);
   const E = s > 0 ? e1 : e0;
-  const plan: number[] = [];
+  const plan = new RowPlan();
   for (let k = 0; k < order.length; k++) {
     if ((k & 255) === 255 && due()) {
       yield;
@@ -236,18 +198,18 @@ function* planRows(ov: Overlay, id: number, a: number, s: number, rows: Rows): G
       batchStats.fallback++;
       return null;
     }
-    plan.push(r, cp0, cn);
+    plan.push(r, E, cp0, cn);
   }
   return plan;
 }
 
-function* writeRows(ov: Overlay, a: number, s: number, k: number, grow: boolean, rows: Rows, plan: number[]): Generator<void, void> {
-  for (let p = 0; p < plan.length; p += 3) {
-    if ((p % 768) === 765 && due()) {
+function* writeRows(ov: Overlay, a: number, s: number, k: number, grow: boolean, rows: Rows, plan: RowPlan): Generator<void, void> {
+  for (let i = 0; i < plan.count; i++) {
+    if ((i & 255) === 255 && due()) {
       yield;
     }
-    const r = plan[p];
-    writeRowK(ov, rows.cp, a, rowU(r), rowW(r), rows.all.get(r)!, plan[p + 1], plan[p + 2], s, k, grow);
+    const r = plan.row(i);
+    writeRowK(ov, rows.cp, a, rowU(r), rowW(r), rows.all.get(r)!, plan.cp0(i), plan.n(i), s, k, grow);
   }
 }
 
@@ -259,8 +221,8 @@ function* writeRows(ov: Overlay, a: number, s: number, k: number, grow: boolean,
  * 回傳 k；不到 2 格回傳 0（暫存層沒有寫，呼叫端照逐格做）。
  */
 export function* translateK(ov: Overlay, id: number, a: number, s: number, kMax: number): Generator<void, number> {
-  const rec1: number[] = [];
-  const rec2: number[] = [];
+  const rec1 = new VisitLog();
+  const rec2 = new VisitLog();
   const front = yield* pushCuts(ov, id, a, s, rec1);
   let back: Rows | null = null;
   try {
@@ -285,9 +247,9 @@ export function* translateK(ov: Overlay, id: number, a: number, s: number, kMax:
       if (o === undefined || s * (p - o) > 0) m.set(r, p);
     };
     for (const [r, c] of front.all) minS(lo, r, c);
-    for (let j = 0; j < rec1.length; j += 4) minS(lo, rec1[j + 1], rec1[j + 2]);
+    for (let j = 0; j < rec1.count; j++) minS(lo, rec1.nr(j), rec1.L(j));
     for (const [r, c] of back.all) maxS(hiB, r, c);
-    for (let j = 0; j < rec2.length; j += 4) maxS(hiB, rec2[j + 1], rec2[j + 2]);
+    for (let j = 0; j < rec2.count; j++) maxS(hiB, rec2.nr(j), rec2.L(j));
     for (const [r, b] of hiB) {
       const f = lo.get(r);
       if (f === undefined) continue;

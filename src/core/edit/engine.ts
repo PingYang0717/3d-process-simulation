@@ -34,10 +34,12 @@ export function tagSelection(ov: Overlay, st: Structures, keys: string[]): { tag
   return { tags, ids };
 }
 
+/** 移動方向的軸（0..2）與正負號（1 或 -1）。 */
+const axisSign = (dir: Vec3) => ({ a: axisOf(dir), s: Math.sign(dir[0] + dir[1] + dir[2]) || 1 });
+
 /** 一格（所有選到的結構依序）。做不到回傳原因（呼叫端 rollback）。alive 原地改（縮到消失的結構之後跳過）。產生器：中途讓出。 */
 export function* unitStep(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]): Generator<void, Block | null> {
-  const a = axisOf(op.dir);
-  const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
+  const { a, s } = axisSign(op.dir);
   let any = false;
   for (let k = 0; k < tags.length; k++) {
     if (!alive[k]) continue;
@@ -70,8 +72,7 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
   let done = from;
   let stop: Block | null = null;
   rowClock.t = performance.now();
-  const a = axisOf(op.dir);
-  const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
+  const { a, s } = axisSign(op.dir);
   const batch = flags.batch && tags.length === 1;
   while (done < steps && tags.length) {
     const cp = ov.checkpoint();

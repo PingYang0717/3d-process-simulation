@@ -2,7 +2,7 @@
 import { AIR, type Block } from '../types';
 import type { Overlay } from './overlay';
 import { getA, posA, rowU, rowW, setA, setTagA } from './axis';
-import { type Rows, due, edges, pushCuts, releaseRows, rowStats } from './cuts';
+import { type Rows, RowPlan, due, edges, pushCuts, releaseRows, rowStats } from './cuts';
 import { newWalkOut, walk, writeShift } from './walk';
 
 /**
@@ -23,7 +23,7 @@ function* grow1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows): 
   const { all, order, nStruct, wq, wa, wc, cp } = rows;
   const wr = newWalkOut();
   const [e0, e1] = edges(ov, a);
-  const plan: number[] = [];
+  const plan = new RowPlan();
   for (let k = 0; k < order.length; k++) {
     if ((k & 255) === 255 && due()) {
       yield;
@@ -52,12 +52,12 @@ function* grow1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows): 
     plan.push(r, air, cp0, cn);
   }
   // 寫入：c..W 整段往外移一格；照變化點只寫有變的格子（計畫階段記的變化點到這裡仍然有效：各排不重疊）
-  for (let p = 0; p < plan.length; p += 4) {
-    if ((p % 1024) === 1020 && due()) {
+  for (let i = 0; i < plan.count; i++) {
+    if ((i & 255) === 255 && due()) {
       yield;
     }
-    const r = plan[p];
-    writeShift(ov, cp, a, rowU(r), rowW(r), plan[p + 2], plan[p + 3], plan[p + 1], s, true);
+    const r = plan.row(i);
+    writeShift(ov, cp, a, rowU(r), rowW(r), plan.cp0(i), plan.n(i), plan.air(i), s, true);
   }
   return null;
 }

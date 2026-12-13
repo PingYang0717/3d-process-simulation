@@ -66,14 +66,90 @@ function* structCuts(ov: Overlay, id: number, a: number, s: number): Generator<v
   return cut;
 }
 
+/**
+ * 擴散的判斷記錄（plan v26 W4）：擴散每做一次「真的讀了格子的判斷」記一筆：
+ * 從哪一排 r、檢查的排 nr、層 L、成功與否 ok。排的編號 rowKey 超過 int32，所以用 Float64Array。
+ */
+export class VisitLog {
+  private a = new Float64Array(1024);
+  private len = 0;
+  get count() {
+    return this.len >> 2;
+  }
+  push(r: number, nr: number, L: number, ok: boolean) {
+    let a = this.a;
+    const n = this.len;
+    if (n + 4 > a.length) {
+      a = new Float64Array(a.length * 2);
+      a.set(this.a);
+      this.a = a;
+    }
+    a[n] = r;
+    a[n + 1] = nr;
+    a[n + 2] = L;
+    a[n + 3] = ok ? 1 : 0;
+    this.len = n + 4;
+  }
+  r(i: number) {
+    return this.a[i << 2];
+  }
+  nr(i: number) {
+    return this.a[(i << 2) + 1];
+  }
+  L(i: number) {
+    return this.a[(i << 2) + 2];
+  }
+  ok(i: number) {
+    return this.a[(i << 2) + 3] === 1;
+  }
+}
+
+/**
+ * 寫入計畫：每一排一筆，記排 row、最外面那一格空的 air（逐格規則的外推用；分段規則不用）、
+ * 變化點在緩衝裡的起點 cp0 與筆數 n。底層是一整塊平坦陣列（排的編號超過 int32，用 Float64Array）。
+ */
+export class RowPlan {
+  private a = new Float64Array(1024);
+  private len = 0;
+  get count() {
+    return this.len >> 2;
+  }
+  push(row: number, air: number, cp0: number, n: number) {
+    let a = this.a;
+    const k = this.len;
+    if (k + 4 > a.length) {
+      a = new Float64Array(a.length * 2);
+      a.set(this.a);
+      this.a = a;
+    }
+    a[k] = row;
+    a[k + 1] = air;
+    a[k + 2] = cp0;
+    a[k + 3] = n;
+    this.len = k + 4;
+  }
+  row(i: number) {
+    return this.a[i << 2];
+  }
+  air(i: number) {
+    return this.a[(i << 2) + 1];
+  }
+  cp0(i: number) {
+    return this.a[(i << 2) + 2];
+  }
+  n(i: number) {
+    return this.a[(i << 2) + 3];
+  }
+}
+
 /** 沿 a 的內容範圍外一格（含）：走到這裡一定是空氣。 */
 export const edges = (ov: Overlay, a: number) => [lo(ov.bounds, a) - 1, hi(ov.bounds, a) + 1];
 /**
  * 這一步要動的每一排（舊核心的 pushCuts）。產生器：中途讓出。
- * rec（plan v26 W4）：擴散每做一次「真的讀了格子的判斷」記 4 個數（從哪一排 r、檢查的排 nr、層 L、成功 1／失敗 0）；
+ * rec（plan v26 W4）：擴散每做一次「真的讀了格子的判斷」記一筆；
  * 因為 all 已經有 nr 而跳過的不記。null＝不記（路徑和之前相同）。
  */
-export function* pushCuts(ov: Overlay, id: number, a: number, s: number, rec: number[] | null = null): Generator<void, Rows> {
+export function* pushCuts(ov: Overlay, id: number, a: number, s: number, rec: VisitLog | null = null): Generator<void, Rows> {
   const cut = yield* structCuts(ov, id, a, s);
   const keys = [...cut.keys()].sort((p, q) => p - q);
   const all = new Map<number, number>();
@@ -117,10 +193,10 @@ export function* pushCuts(ov: Overlay, id: number, a: number, s: number, rec: nu
       if (all.has(nr)) return;
       const m = getA(ov, a, L, u, w);
       if (isEmpty(m) || !F[m] || tagA(ov, a, L, u, w) === id) {
-        if (rec) rec.push(from, nr, L, 0);
+        if (rec) rec.push(from, nr, L, false);
         return;
       }
-      if (rec) rec.push(from, nr, L, 1);
+      if (rec) rec.push(from, nr, L, true);
       all.set(nr, L);
       order.push(nr);
       stack.push(nr);

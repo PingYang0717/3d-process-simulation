@@ -1,5 +1,6 @@
-// 量測（plan v25 工作包 1.4、plan v26 W0）：npm run bench -- step|mesh|yield|segments|drag [scale] [--demo 1|2] [--tag 名稱]
-// 結果寫入 bench/results/v26-<tag>-<子命令>[-d2]-x<scale>.json（tag 預設 cur；改前基準用 --tag before）。
+// 量測（plan v25 工作包 1.4、plan v26 W0、plan v27 第 3.3 節）：npm run bench -- step|mesh|yield|segments|drag|stable [scale] [--demo 1|2] [--tag 名稱] [--prefix 版本]
+// 結果寫入 bench/results/<prefix>-<tag>-<子命令>[-d2]-x<scale>.json（prefix 預設 v27、tag 預設 cur；改前基準用 --tag before）。
+// stable：名牌更新時間穩不穩（plan v27 第 3.3 節）：同一個操作連做 14 次（每次做完復原），以及幾種操作交錯，印出名牌各階段每一次的時間。
 // segments：每個結構往六個方向逐格外推（或 --shrink 內縮）8 格，記下「要動的排」在第幾格換了（W4 的標準答案）。
 // drag：真的擁有者與幫手（worker_threads），模擬一次拖曳；--legacy＝每格都送（改前的前端），否則手停才送（W1）。
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,7 @@ const sub = pos[0] ?? 'step';
 const scale = Number(pos[1] ?? 3);
 const demo = Number(flag('demo', '1')) as 1 | 2;
 const tag = flag('tag', 'cur');
+const prefix = flag('prefix', 'v27');
 const reps = Number(flag('reps', '3'));
 const median = (a: number[]) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -354,6 +356,57 @@ function segments(doc: Doc) {
   console.log(`分段（BATCH）：平均 ${summary.predAvgSegs} 段；第一段比實際短（切得太早）${summary.predFirstEarlyPct}%；比實際長 ${late} 個`);
   return { summary, ops };
 }
+/**
+ * 名牌更新的穩定度（plan v27 第 3.3 節）。每一次記名牌各階段的時間（和 step 一樣：換掉的磚有 512 塊以上先分群，不算進名牌）。
+ * 重複：同一個操作連做 14 次、每次做完復原；去掉前 3 次後印最小、中位數、最大。
+ * 交錯：幾種操作輪流各做 5 輪；同一種操作的次數另外列出（去掉第 1 輪）。
+ */
+function stable(doc: Doc) {
+  type Run = { phases: Record<string, number>; structMs: number };
+  const one = (op: MoveOp | null, mat: { key: string; to: number } | null): Run => {
+    updateStats.phases = {};
+    if (op) applyLikeOwner(doc, op);
+    else doc.material([mat!.key], mat!.to);
+    const run = { phases: { ...updateStats.phases }, structMs: doc.metrics.structMs };
+    doc.undo();
+    return run;
+  };
+  const fmt = (r: Run) => Object.entries(r.phases).map(([k, v]) => `${k}:${v.toFixed(0)}`).join(' ');
+  const stat = (a: number[]) => ({ min: r1(Math.min(...a)), med: r1(median(a)), max: r1(Math.max(...a)), ratio: r1(Math.max(...a) / Math.min(...a)) });
+  const pick = (name: string) => BENCH_OPS.find((b) => b.name === name)!;
+  const repeat: Record<string, unknown>[] = [];
+  for (const name of ['fin 外推 1', 'fin 平移 1', 'Poly 外推 1']) {
+    const b = pick(name);
+    const runs: Run[] = [];
+    for (let i = 0; i < 14; i++) {
+      runs.push(one(opOf(doc, b) as MoveOp, null));
+      console.log(`重複 ${name} #${i}：名牌 ${runs[i].structMs.toFixed(0)} ms；階段 ${fmt(runs[i])}`);
+    }
+    const kept = runs.slice(3);
+    const p1 = stat(kept.map((r) => r.phases['1'] ?? 0));
+    console.log(`  ${name}（去掉前 3 次）階段 1：最小 ${p1.min}、中位數 ${p1.med}、最大 ${p1.max}（最大／最小 ${p1.ratio}）；名牌合計：${JSON.stringify(stat(kept.map((r) => r.structMs)))}`);
+    repeat.push({ name, runs, phase1: p1, struct: stat(kept.map((r) => r.structMs)) });
+  }
+  const seq: { name: string; mat?: boolean; b?: (typeof BENCH_OPS)[number] }[] = [
+    { name: 'Poly 外推 1', b: pick('Poly 外推 1') },
+    { name: 'fin 外推 1', b: pick('fin 外推 1') },
+    { name: 'fin 平移 1', b: pick('fin 平移 1') },
+    { name: 'Poly 換材質', mat: true },
+  ];
+  const inter: Record<string, Run[]> = Object.fromEntries(seq.map((s) => [s.name, []]));
+  for (let round = 0; round < 5; round++)
+    for (const s of seq) {
+      const r = s.mat ? one(null, { key: firstOfMat(doc, 6), to: 9 }) : one(opOf(doc, s.b!) as MoveOp, null);
+      inter[s.name].push(r);
+      console.log(`交錯 第 ${round} 輪 ${s.name}：名牌 ${r.structMs.toFixed(0)} ms；階段 ${fmt(r)}`);
+    }
+  const interleaved = seq.map((s) => {
+    const p1 = stat(inter[s.name].slice(1).map((r) => r.phases['1'] ?? 0));
+    console.log(`  交錯 ${s.name}（去掉第 1 輪）階段 1：最小 ${p1.min}、中位數 ${p1.med}、最大 ${p1.max}（最大／最小 ${p1.ratio}）`);
+    return { name: s.name, runs: inter[s.name], phase1: p1 };
+  });
+  return { repeat, interleaved };
+}
 /** 結構的第 k 排 walk 停在自己的標記上（不是走出內容外框）。 */
 function isSelf(ov: Overlay, rows: Rows, k: number, a: number, id: number) {
   const r = rows.order[k];
@@ -371,8 +424,8 @@ if (sub === 'commit') {
 }
 const doc = loadDoc({ demo, scale });
 console.log(`載入 ×${scale}：${((performance.now() - t0) / 1000).toFixed(1)} s；${sub}，每個操作 ${reps} 次取中位數`);
-const result = sub === 'mesh' ? mesh(doc) : sub === 'yield' ? yields(doc) : sub === 'segments' ? segments(doc) : step(doc);
+const result = sub === 'mesh' ? mesh(doc) : sub === 'yield' ? yields(doc) : sub === 'segments' ? segments(doc) : sub === 'stable' ? stable(doc) : step(doc);
 mkdirSync('bench/results', { recursive: true });
-const file = `bench/results/v26-${tag}-${sub}${sub === 'segments' && args.includes('--shrink') ? '-shrink' : ''}${demo === 2 ? '-d2' : ''}-x${scale}.json`;
+const file = `bench/results/${prefix}-${tag}-${sub}${sub === 'segments' && args.includes('--shrink') ? '-shrink' : ''}${demo === 2 ? '-d2' : ''}-x${scale}.json`;
 writeFileSync(file, JSON.stringify({ sub, scale, demo, tag, at: new Date().toISOString(), node: process.version, result }, null, 1) + '\n');
 console.log(`→ ${file}`);

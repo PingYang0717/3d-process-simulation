@@ -11,7 +11,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # 型別檢查 + 打包
 npm run check      # 全部檢查（約 5 分鐘）；只跑一組：npm run check -- store|threads|edit|struct|mesh|golden
-npm run bench      # 量測（Node）：npm run bench -- step|yield|mesh|segments|drag|commit；筆電上用量測頁（見「量測」）
+npm run bench      # 量測（Node）：npm run bench -- step|yield|mesh|segments|drag|commit|stable；筆電上用量測頁（見「量測」）
 ```
 
 打開就是主畫面，已經載入**簡單範例**（plan v18：沒有歡迎頁）。要用自己的檔案按頂端列的「上傳 .vti」（`.vti`／`.npy`），同一個對話框也可以換範例：**簡單範例**（預設放大 3 倍：480×288×384，約 5,300 萬格；基本形狀 160×96×128，3 根 fin × 3 根 poly 閘極，HfO₂／TiN 包著 fin、SiN 蓋在 poly 上）、**複雜範例**（同樣放大 3 倍；`src/core/demo.ts`：三根寬高不同的 fin、三根 CD 不同的閘極＋spacer、SiGe S/D epi、W 接觸窗、ILD 與幾種缺陷）。
@@ -85,7 +85,7 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 | `src/core/client.ts` | 主執行緒的 `VoxelClient`：顯示視窗（模型 ±24 ∪ 內容 ±8）座標換算只在這裡、事件 `state`／`structs`／`meshes`／`summary` |
 | `src/pages/Section3D/voxel.ts` | `voxelClient()` 單例，讀 `?shared`、`?helpers` |
 | `scripts/checks/` | `npm run check`（或只跑 store、threads、edit、struct、mesh、golden 其中一組）：磚與歷史的不變量、四種 Worker 組合逐步相同、取消與插隊查詢、預覽＝直接套用、增量結構＝從頭建、網格、固定案例的指紋（`scripts/golden/`，不准改） |
-| `scripts/bench.ts`、`bench-drag.ts` | `npm run bench`（step、yield、mesh、segments、drag、commit；`--demo 2`＝複雜範例）：Node 裡的量測，結果在 `bench/results/` |
+| `scripts/bench.ts`、`bench-drag.ts` | `npm run bench`（step、yield、mesh、segments、drag、commit、stable；`--demo 2`＝複雜範例）：Node 裡的量測，結果在 `bench/results/` |
 | `bench/` | `bench/index.html` 量測頁；結果在 `bench/results/` |
 
 ## 檔案（畫面，`src/pages/Section3D`）
@@ -104,5 +104,6 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 
 ## 量測
 
+- 名牌更新的穩定度：`npm run bench -- stable`（plan v27）。同一個操作（fin 外推 1、fin 平移 1、Poly 外推 1）連做 14 次、每次做完復原，以及幾種操作交錯各做 5 輪，印出名牌各階段每一次的時間，去掉前 3 次後的階段 1 最大值不該超過最小值的 1.5 倍。看退回事件：先跑一次 `npm run bench -- stable` 讓 `node_modules/.cache/run/bench.js` 打包好，再 `RUN_DIR=node_modules/.cache/run node --trace-deopt node_modules/.cache/run/bench.js stable | grep -E 'updateStructures|scanPairs|labelBrick|joinFace'`，過濾名牌相關的函式名稱。
 - 容器（Node）：`npm run bench`；plan v25 的改前／改後在 `bench/results/v25-final.md`（不是目標筆電）。
 - 筆電：`npm run build && npm run preview`，打開 `/bench/`，按「全部跑一次」：載入、五個量測操作加 fin 平移 8，每個操作記回覆時間、最後一個主圖層網格送達的時間、long task 與記憶體；結果以 JSON 顯示在頁面上，可以下載。

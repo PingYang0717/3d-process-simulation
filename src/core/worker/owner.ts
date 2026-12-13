@@ -6,7 +6,6 @@ import { flags } from '../flags';
 import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { type MoveOp, blockKey, runOp } from '../edit/engine';
-import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
 import { type LayerId, candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../mesh/faces';
 import { type ChunkMesh, chunkKey, chunkVec } from '../mesh/greedy';
@@ -27,7 +26,6 @@ import {
   type LoadRequest,
   type MaterialName,
   type OwnerEvent,
-  type PreviewReply,
   type Request,
   type Response,
   type StepReply,
@@ -38,6 +36,7 @@ import {
 } from './protocol';
 import { type Port, tick } from './transport';
 import { ownerStats } from './stats';
+import { Preview } from './preview';
 import { Publish } from './publish';
 import { Verifier } from './verifier';
 
@@ -47,8 +46,6 @@ class Cancelled extends Error {
   }
 }
 
-/** 碰到的網格塊超過這麼多塊時，預覽不送網格、只回外框。 */
-const PREVIEW_MAX_CHUNKS = 64;
 /** 一次 meshes 事件最多幾個網格塊。 */
 const EVENT_CHUNKS = 32;
 /** 一個 labelBricks 工作幾塊磚。 */
@@ -80,8 +77,6 @@ export class Owner {
   private flushQueued = false;
   private needFinal: Record<LayerId, boolean> = { main: false, selection: false, preview: false };
   private meshSeq = 0;
-  private session: PreviewSession | null = null;
-  private previewSeq = 0;
   /** 預覽提交了，預覽的網格等 main 重建完再拿掉。 */
   private lingering = false;
   /** 原始檔案（匯出用）。 */
@@ -97,7 +92,7 @@ export class Owner {
   private early: { table: BrickTable; keys: Set<number> } | null = null;
   readonly verifier: Verifier;
   private readonly publish: Publish;
-  private pvOp: { keys: string[]; kind: string; dir: Vec3; n: number } | null = null;
+  private readonly preview: Preview;
 
   constructor(
     private port: Port,
@@ -106,12 +101,28 @@ export class Owner {
     this.doc = new Doc((id) => this.names.get(id) ?? `材質 ${id}`, opts.shared);
     this.pool = opts.makePool(this.doc.pool.shared ? this.doc.pool : null);
     this.publish = new Publish({ doc: this.doc, pool: this.pool, emit: (e) => this.emit(e), dims: () => this.dims, chunkSize: () => this.planner.n });
+    this.preview = new Preview({
+      doc: this.doc,
+      yieldPoint: (id) => this.yieldPoint(id),
+      meshes: {
+        planner: () => this.planner,
+        viewSpec: () => this.viewSpec(),
+        schedule: (l, k, p, prep) => this.schedule(l, k, p, prep),
+        dropPreview: (keep) => {
+          for (const k of [...this.present.preview, ...this.want.preview.keys()]) if (!keep?.has(k)) this.dropChunk('preview', k);
+        },
+        hasPreview: () => !!this.present.preview.size || !!this.want.preview.size,
+        clearLingering: () => {
+          this.lingering = false;
+        },
+      },
+    });
     this.verifier = new Verifier({
       doc: this.doc,
       pool: this.pool,
       emit: (e) => this.emit(e),
       structsReady: () => this.publish.structsReady,
-      interrupted: () => this.busy || this.writes.length > 0 || !!this.session,
+      interrupted: () => this.busy || this.writes.length > 0 || !!this.preview.session,
       repaired: () => {
         this.resolveSelection();
         this.rebuildAll('selection', null);
@@ -170,7 +181,7 @@ export class Owner {
       }
       this.current = null;
       this.cancelled.delete(r.id);
-      this.verifier.noteOp(r.type, r.payload, this.pvOp);
+      this.verifier.noteOp(r.type, r.payload, this.preview.pvOp);
       const d = this.deferred;
       this.deferred = [];
       for (const q of d) void this.read(q);
@@ -208,7 +219,7 @@ export class Owner {
         return this.apply(r.id, p as unknown as PushOp | { fromPreview: true });
       case 'undo':
       case 'redo': {
-        this.endPreview();
+        this.preview.end();
         const t0 = performance.now();
         const s = r.type === 'undo' ? this.doc.undo() : this.doc.redo();
         if (!s) return this.stepReply(null, t0);
@@ -216,31 +227,26 @@ export class Owner {
         return this.stepReply({ done: 1, stop: null, changed: true, version: this.doc.version, changes: s.changes }, t0);
       }
       case 'reset': {
-        this.endPreview();
+        this.preview.end();
         const t0 = performance.now();
         const res = this.doc.reset();
         if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
         return this.stepReply(res, t0);
       }
       case 'material': {
-        this.endPreview();
+        this.preview.end();
         const t0 = performance.now();
         const q = p as { keys: string[]; m: number };
         const res = this.doc.material(q.keys, q.m);
         if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
         return this.stepReply(res, t0);
       }
-      case 'previewStart': {
-        this.endPreview();
-        const q = p as { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 };
-        this.session = new PreviewSession(this.doc, q);
-        this.pvOp = { keys: q.keys, kind: q.kind, dir: q.dir, n: 0 };
-        return { version: this.doc.version };
-      }
+      case 'previewStart':
+        return this.preview.start(p as { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 });
       case 'previewTo':
-        return this.previewTo(r.id, p as { n: number; seq: number });
+        return this.preview.to(r.id, p as { n: number; seq: number });
       case 'previewCancel':
-        this.endPreview();
+        this.preview.end();
         return null;
       case 'rename': {
         const q = p as { id: number; name: string };
@@ -275,7 +281,7 @@ export class Owner {
   }
 
   private async load(id: number, q: LoadRequest): Promise<LoadInfo> {
-    this.endPreview();
+    this.preview.end();
     const ms: Record<string, number> = {};
     let t0 = performance.now();
     this.names = new Map((q.materials as MaterialName[]).map((m) => [m.id, m.name]));
@@ -368,18 +374,18 @@ export class Owner {
     const t0 = performance.now();
     let res: StepResult;
     if ('fromPreview' in op) {
-      const s = this.session;
+      const s = this.preview.session;
       if (!s || !s.valid) throw new Error('stale');
       res = await this.finishCommit(id, s.beginCommit());
       // 預覽的網格留到 main 圖層重建完才拿掉（不會先閃回舊的）
-      this.session = null;
+      this.preview.session = null;
       this.lingering = true;
-      if (!res.changed) this.endPreview();
+      if (!res.changed) this.preview.end();
     } else if (op.kind === 'material') {
-      this.endPreview();
+      this.preview.end();
       res = this.doc.material(op.keys, op.m);
     } else {
-      this.endPreview();
+      this.preview.end();
       const mop: MoveOp = { kind: op.kind, keys: op.keys, dir: op.dir, n: op.n };
       const { ov, tags, ids } = this.doc.overlay(op.keys);
       const alive = tags.map(() => true);
@@ -397,7 +403,7 @@ export class Owner {
     this.early = null;
     if (res.changed) this.afterStep(res.changes.map((c) => c.brick), early?.keys ?? null);
     // 主圖層已經提早送齊：留著的預覽網格現在就拿掉（不用等下一個 main final）
-    if (this.lingering && !this.session && !this.want.main.size) {
+    if (this.lingering && !this.preview.session && !this.want.main.size) {
       this.lingering = false;
       for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
     }
@@ -485,54 +491,6 @@ export class Owner {
       }
       throw e;
     }
-  }
-
-  private async previewTo(id: number, q: { n: number; seq: number }): Promise<PreviewReply> {
-    const s = this.session;
-    if (!s || !s.valid) throw new Error('stale');
-    ownerStats.previewRuns++;
-    if (this.pvOp) this.pvOp.n = q.n;
-    const g = s.to(q.n);
-    let t = performance.now();
-    let r = g.next();
-    ownerStats.previewMs += performance.now() - t;
-    try {
-      while (!r.done) {
-        await this.yieldPoint(id);
-        t = performance.now();
-        r = g.next();
-        ownerStats.previewMs += performance.now() - t;
-      }
-    } catch (e) {
-      s.abort();
-      throw e;
-    }
-    const box = s.overlay.changedBox();
-    const bricks = s.overlay.touchedBricks();
-    const chunks = this.planner.afterStep(bricks.map((b) => ({ brick: b, before: 0, after: 0 })));
-    const meshed = chunks.length <= PREVIEW_MAX_CHUNKS;
-    this.previewSeq++;
-    const keep = new Set<number>();
-    if (meshed) {
-      // 預覽的暫存層會繼續變：顯示碼現在就讀好（之後的工作只做合併）
-      const n = this.planner.n;
-      for (const [cx, cy, cz] of chunks) {
-        const key = chunkKey(cx, cy, cz);
-        keep.add(key);
-        const codes = chunkCodes('preview', { pool: this.doc.pool, table: this.doc.cur, st: this.doc.st, ov: s.overlay }, this.viewSpec(), n, cx, cy, cz);
-        const tiles = candidateTiles(this.doc.cur, n, cx, cy, cz, s.overlay);
-        this.schedule('preview', key, PRIORITY.preview, () => ({ input: { n, key, origin: [cx * n, cy * n, cz * n] as Vec3, tiles, codes }, transfer: [codes.buffer, tiles.buffer] }));
-      }
-    }
-    for (const k of [...this.present.preview, ...this.want.preview.keys()]) if (!keep.has(k)) this.dropChunk('preview', k);
-    return { seq: q.seq, done: r.value.done, stop: r.value.stop, box, meshed };
-  }
-
-  private endPreview() {
-    this.lingering = false;
-    if (!this.session && !this.present.preview.size && !this.want.preview.size) return;
-    this.session = null;
-    for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
   }
 
   /** 一步之後（套用、復原、重做、還原）：名牌已經更新；發布 state／structs／summary，排重建網格。 */
@@ -662,7 +620,7 @@ export class Owner {
     this.needFinal[layer] = false;
     this.outbox[layer] = { chunks: [], removed: [] };
     this.emit({ event: 'meshes', version: this.doc.version, layer, chunks: o.chunks, removed: o.removed, final });
-    if (layer === 'main' && final && this.lingering && !this.session) {
+    if (layer === 'main' && final && this.lingering && !this.preview.session) {
       this.lingering = false;
       for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
     }
@@ -745,7 +703,7 @@ export class Owner {
       case 'slice': {
         const q = p as { axis: 0 | 1 | 2; at: number; book?: 'base' | 'cur'; preview?: boolean };
         const table = q.book === 'base' ? doc.base : doc.cur;
-        const ov = q.preview && this.session?.valid ? this.session.overlay : null;
+        const ov = q.preview && this.preview.session?.valid ? this.preview.session.overlay : null;
         return slice({ pool: doc.pool, table, base: doc.base, st: doc.st, ov }, q.axis, q.at, this.publish.viewBox, this.publish.structsReady && q.book !== 'base' ? this.selIds : new Set());
       }
       case 'handles': {

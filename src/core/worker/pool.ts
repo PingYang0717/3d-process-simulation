@@ -77,11 +77,20 @@ abstract class BasePool implements HelperPool {
   }
 }
 
+/**
+ * 每個幫手同時最多交幾個工作（plan v26 W2）：擁有者忙著做名牌更新時十幾 ms 才讓出一次，
+ * 幫手做完一個要等擁有者派下一個；先多交幾個，幫手做完直接接著做。輸入照舊在派工時才準備（結果不變）；
+ * 代價是後來的高優先工作最多排在幾個已交出的工作後面。Node 量測可用環境變數 VOXEL_HELPER_DEPTH 改。
+ */
+const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+export const HELPER_DEPTH = { n: Number(env.VOXEL_HELPER_DEPTH ?? 8) };
+
 /** 真的幫手（Worker）。 */
 export class WorkerPool extends BasePool {
   readonly size: number;
   readonly shared: boolean;
-  private idle: number[] = [];
+  /** 每個幫手手上的工作數。 */
+  private load: number[] = [];
   private inflight = new Map<number, { q: Queued; helper: number; t0: number }>();
 
   constructor(
@@ -92,7 +101,7 @@ export class WorkerPool extends BasePool {
     this.size = ports.length;
     this.shared = !!slots?.shared;
     ports.forEach((p, i) => {
-      this.idle.push(i);
+      this.load.push(0);
       p.onMessage((m) => this.reply(i, m as HelperReply));
     });
     if (this.shared && slots) {
@@ -105,7 +114,12 @@ export class WorkerPool extends BasePool {
   }
 
   protected pump() {
-    while (this.idle.length && this.queue.length) {
+    for (;;) {
+      if (!this.queue.length) return;
+      // 手上工作最少的幫手；都滿了就等
+      let h = 0;
+      for (let i = 1; i < this.load.length; i++) if (this.load[i] < this.load[h]) h = i;
+      if (this.load[h] >= HELPER_DEPTH.n) return;
       const q = this.queue.shift()!;
       let prep: Prepared<JobKind> | null;
       try {
@@ -118,7 +132,7 @@ export class WorkerPool extends BasePool {
         q.resolve(null);
         continue;
       }
-      const h = this.idle.pop()!;
+      this.load[h]++;
       if (this.shared) this.slots!.hold(q.seq);
       this.inflight.set(q.seq, { q, helper: h, t0: performance.now() });
       this.running++;
@@ -131,7 +145,7 @@ export class WorkerPool extends BasePool {
     if (!f) return;
     this.inflight.delete(r.job);
     this.running--;
-    this.idle.push(h);
+    this.load[h]--;
     if (this.shared) this.slots!.unhold(r.job);
     this.note(f.q.kind, performance.now() - f.t0);
     if (r.ok) f.q.resolve(r.output);

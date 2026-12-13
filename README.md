@@ -11,7 +11,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # 型別檢查 + 打包
 npm run check      # 全部檢查（約 5 分鐘）；只跑一組：npm run check -- store|threads|edit|struct|mesh|golden
-npm run bench      # 量測（Node）：npm run bench -- step|yield|mesh；筆電上用量測頁（見「量測」）
+npm run bench      # 量測（Node）：npm run bench -- step|yield|mesh|segments|drag|commit；筆電上用量測頁（見「量測」）
 ```
 
 打開就是主畫面，已經載入**簡單範例**（plan v18：沒有歡迎頁）。要用自己的檔案按頂端列的「上傳 .vti」（`.vti`／`.npy`），同一個對話框也可以換範例：**簡單範例**（預設放大 3 倍：480×288×384，約 5,300 萬格；基本形狀 160×96×128，3 根 fin × 3 根 poly 閘極，HfO₂／TiN 包著 fin、SiN 蓋在 poly 上）、**複雜範例**（同樣放大 3 倍；`src/core/demo.ts`：三根寬高不同的 fin、三根 CD 不同的閘極＋spacer、SiGe S/D epi、W 接觸窗、ILD 與幾種缺陷）。
@@ -85,7 +85,7 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 | `src/core/client.ts` | 主執行緒的 `VoxelClient`：顯示視窗（模型 ±24 ∪ 內容 ±8）座標換算只在這裡、事件 `state`／`structs`／`meshes`／`summary` |
 | `src/pages/Section3D/voxel.ts` | `voxelClient()` 單例，讀 `?shared`、`?helpers` |
 | `scripts/checks/` | `npm run check`（或只跑 store、threads、edit、struct、mesh、golden 其中一組）：磚與歷史的不變量、四種 Worker 組合逐步相同、取消與插隊查詢、預覽＝直接套用、增量結構＝從頭建、網格、固定案例的指紋（`scripts/golden/`，不准改） |
-| `scripts/bench.ts`、`bench-drag.ts` | `npm run bench`（step、yield、mesh、segments、drag；`--demo 2`＝複雜範例）：Node 裡的量測，結果在 `bench/results/` |
+| `scripts/bench.ts`、`bench-drag.ts` | `npm run bench`（step、yield、mesh、segments、drag、commit；`--demo 2`＝複雜範例）：Node 裡的量測，結果在 `bench/results/` |
 | `bench/` | `bench/index.html` 量測頁；結果在 `bench/results/` |
 
 ## 檔案（畫面，`src/pages/Section3D`）
@@ -100,7 +100,7 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 
 ## 大陣列
 
-整份資料切成 16³ 的磚，沒改到的磚在原始與目前、各步歷史之間共用（refcount），所以改一步只抄碰到的磚。所有 O(N) 的事都在 Worker：唯一的寫入者 owner Worker 依序做解碼、結構分析、每一步、試算、點選、匯出；網格交給幫手 Worker 池（每個 chunk 一個工作，一步之後只重算碰到的 chunk）。主執行緒只收網格、結構清單和摘要，不持有整個陣列。復原／重做走情境歷史（最多 50 步或 256 MB）。拖拉預覽在 owner 裡開一個 session：拖動中只在主執行緒畫示意（不送 previewTo），手停 250 ms 才送一次，格數一變就取消還沒算完的那次（`preview.abortTo`）；放開時直接提交預覽結果；預覽範圍超過 64 個 chunk 時只顯示「範圍太大」，放開才算。畫面卡的時候自動降低像素比（1.5 → 1.25 → 1 → 0.75），閒置 1 秒後恢復。
+整份資料切成 16³ 的磚，沒改到的磚在原始與目前、各步歷史之間共用（refcount），所以改一步只抄碰到的磚。所有 O(N) 的事都在 Worker：唯一的寫入者 owner Worker 依序做解碼、結構分析、每一步、試算、點選、匯出；網格交給幫手 Worker 池（每個 chunk 一個工作，一步之後只重算碰到的 chunk）。主執行緒只收網格、結構清單和摘要，不持有整個陣列。復原／重做走情境歷史（最多 50 步或 256 MB）。一步提交之後，主圖層的網格不等名牌：交易一提交就用新磚表排（`owner.ts` 的 `EARLY_MAIN`，Node 用環境變數 `VOXEL_EARLY_MAIN=0` 關掉），名牌在背景算完才回覆；這段期間選取圖層碰到的網格塊先拿掉、改顯示設定的請求延後。幫手池每個幫手最多先交 8 個工作（`pool.ts` 的 `HELPER_DEPTH`），owner 忙著算名牌時幫手不用等派工。拖拉預覽在 owner 裡開一個 session：拖動中只在主執行緒畫示意（不送 previewTo），手停 250 ms 才送一次，格數一變就取消還沒算完的那次（`preview.abortTo`）；放開時直接提交預覽結果；預覽範圍超過 64 個 chunk 時只顯示「範圍太大」，放開才算。畫面卡的時候自動降低像素比（1.5 → 1.25 → 1 → 0.75），閒置 1 秒後恢復。
 
 ## 量測
 

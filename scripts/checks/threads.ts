@@ -58,9 +58,9 @@ function hashMesh(m: ChunkMesh) {
   return `${m.quads}:${m.origin.join(',')}:${h >>> 0}`;
 }
 
-function start(cfg: Cfg): Probe {
+function start(cfg: Cfg, env: Record<string, string> = {}): Probe {
   const dir = process.env.RUN_DIR!;
-  const w = new Worker(join(dir, 'node-owner.js'), { workerData: { shared: cfg.shared, helpers: cfg.helpers, dir } });
+  const w = new Worker(join(dir, 'node-owner.js'), { workerData: { shared: cfg.shared, helpers: cfg.helpers, dir }, env: { ...process.env, ...env } });
   return new Probe(cfg, new VoxelClient(nodePort(w)));
 }
 
@@ -94,6 +94,11 @@ function randomOp(r: ReturnType<typeof rng>, comps: Comp[]): PushOp {
 }
 
 export async function run(args: string[]) {
+  // 只跑 W2 的幾項（可重複幾次找時序問題）：ONLY_EARLY=次數
+  if (process.env.ONLY_EARLY) {
+    for (let i = 0; i < Number(process.env.ONLY_EARLY); i++) await earlyChecks();
+    return;
+  }
   const steps = Number(args[0] ?? 100);
   const cfgs: Cfg[] = [
     { name: '複製×1', shared: false, helpers: 1 },
@@ -234,6 +239,118 @@ export async function run(args: string[]) {
 
   await yieldingChecks();
   abortCheck();
+  await earlyChecks();
+}
+
+const layerOf = (p: Probe, layer: string) => new Map([...p.meshes].filter(([k]) => k.startsWith(layer + ':')));
+const sameMap = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
+
+/** plan v26 W2：主圖層先畫、名牌後補。 */
+async function earlyChecks() {
+  section('threads：主圖層先畫、名牌後補（plan v26 W2）');
+  // 1. ×3 fin 平移 1：主圖層 final 早於回覆；提早送的每個網格塊＝之後全量重建的同一塊
+  {
+    const p = start({ name: '共用×2', shared: true, helpers: 2 });
+    await p.c.ready;
+    await p.c.load({ demo: 1, scale: 3 }, MATERIALS);
+    await p.c.idle();
+    const fin = p.c.structs().find((c) => c.mat === 3)!.key;
+    let replied = false;
+    let finalAt = -1;
+    const early = new Map<string, string>();
+    let live = false;
+    const off = p.c.on('meshes', (e: MeshesEvent) => {
+      if (!live || e.layer !== 'main') return;
+      if (e.final && finalAt < 0) finalAt = performance.now();
+      if (replied) return;
+      for (const m of e.chunks) early.set(`main:${m.key}`, hashMesh(m));
+    });
+    // 一訂閱就會先收到現況（晚訂閱的補送）：那些不算
+    live = true;
+    const t0 = performance.now();
+    await p.c.apply({ kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 });
+    const replyAt = performance.now();
+    replied = true;
+    await p.c.idle();
+    off();
+    // 全量重建：切到原始再切回目前
+    p.c.setView({ book: 'base', hidden: [], selection: [] });
+    p.c.setView({ book: 'cur', hidden: [], selection: [] });
+    await p.c.idle();
+    const full = layerOf(p, 'main');
+    const diff = [...early].filter(([k, h]) => full.get(k) !== h).length;
+    const before = finalAt >= 0 && finalAt < replyAt;
+    if (ok(before && early.size > 0 && !diff, `主圖層 final ${finalAt < 0 ? '沒有' : (finalAt - t0).toFixed(0) + ' ms'}、回覆 ${(replyAt - t0).toFixed(0)} ms；提早送 ${early.size} 塊、和全量重建不同 ${diff} 塊`))
+      pass(`×3 fin 平移 1：主圖層 ${(finalAt - t0).toFixed(0)} ms 送齊，早於回覆 ${(replyAt - t0).toFixed(0)} ms；提早送的 ${early.size} 個網格塊和全量重建相同`);
+    p.c.dispose();
+  }
+  // 2. 名牌更新第 3 個階段丟例外：主圖層、選取圖層回到提交前，資料池用量回到提交前，之後照常可以做
+  {
+    const p = start({ name: '共用×2', shared: true, helpers: 2 }, { VOXEL_FAIL_STRUCTS_AT: '3' });
+    await p.c.ready;
+    await p.c.load({ demo: 1, scale: 3 }, MATERIALS);
+    await p.c.idle();
+    const fin = p.c.structs().find((c) => c.mat === 3)!.key;
+    p.c.setView({ book: 'cur', hidden: [], selection: [fin] });
+    await p.c.idle();
+    const main0 = layerOf(p, 'main');
+    const sel0 = layerOf(p, 'selection');
+    const d0 = await dump(p);
+    const used0 = ((await p.c.metrics()) as { used: number }).used;
+    const err = await p.c.apply({ kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 }).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    await p.c.idle();
+    const used1 = ((await p.c.metrics()) as { used: number }).used;
+    const d1 = await dump(p);
+    const mainSame = sameMap(main0, layerOf(p, 'main'));
+    const selSame = sameMap(sel0, layerOf(p, 'selection'));
+    const r = await p.c.apply({ kind: 'translate', keys: [fin], dir: [1, 0, 0], n: 1 });
+    if (ok(err.includes('test') && mainSame && selSame && used1 === used0 && d1.version === d0.version && sameDump(d0, d1) && r.changed, `中途出錯：回覆「${err}」、主圖層${mainSame ? '相同' : '不同'}、選取圖層${selSame ? '相同' : '不同'}、用量 ${used0} → ${used1}、之後${r.changed ? '可以' : '不能'}做`))
+      pass(`名牌更新中途丟例外：主圖層 ${main0.size} 塊、選取圖層 ${sel0.size} 塊回到提交前，資料池用量 ${used0} 不變，之後照常可以做`);
+    p.c.dispose();
+  }
+  // 3. 開關兩種：同一串操作（含預覽、復原、換顯示）之後體素、結構、每個圖層的每個網格塊都相同
+  {
+    const a = start({ name: '開', shared: true, helpers: 2 });
+    const b = start({ name: '關', shared: true, helpers: 2 }, { VOXEL_EARLY_MAIN: '0' });
+    const ps = [a, b];
+    await Promise.all(ps.map((p) => p.c.ready));
+    await Promise.all(ps.map((p) => p.c.load({ demo: 2 }, MATERIALS)));
+    await Promise.all(ps.map((p) => p.c.idle()));
+    const r = rng(23);
+    let bad = 0;
+    const N = 30;
+    for (let s = 1; s <= N && !bad; s++) {
+      const comps = (await dump(a)).comps;
+      const op = randomOp(r, comps);
+      if (s % 5 === 0) {
+        const sel = [r.pick(comps).key];
+        for (const p of ps) p.c.setView({ book: 'cur', hidden: [], selection: sel });
+      }
+      if (s % 4 === 0)
+        await Promise.all(
+          ps.map(async (p) => {
+            await p.c.preview.start({ keys: op.keys, kind: op.kind as 'push' | 'translate', dir: op.dir });
+            await p.c.preview.to(op.n);
+            await p.c.apply({ fromPreview: true });
+          }),
+        );
+      else await Promise.all(ps.map((p) => p.c.apply(op).catch(() => null)));
+      if (s % 10 === 0) await Promise.all(ps.map((p) => p.c.undo()));
+      await Promise.all(ps.map((p) => p.c.idle()));
+      const [da, db] = await Promise.all(ps.map(dump));
+      const m = sameMeshes(a, b);
+      if (!sameDump(da, db) || m) {
+        bad++;
+        ok(false, `第 ${s} 步：開／關 ${m ?? '體素或結構不同'}`);
+        console.log([...a.meshes.keys()].filter((k) => !b.meshes.has(k)), [...b.meshes.keys()].filter((k) => !a.meshes.has(k)), [...a.meshes].filter(([k, h]) => b.meshes.has(k) && b.meshes.get(k) !== h).map(([k]) => k));
+      }
+    }
+    if (!bad) pass(`EARLY_MAIN 開／關：${N} 步（複雜範例，含預覽、復原、換選取）之後體素、結構、每個網格塊都相同`);
+    for (const p of ps) p.c.dispose();
+  }
 }
 
 /** plan v25 工作包 5.4／5.5：讓出期間的唯讀查詢、寫入排隊、做到一半取消（預覽與非預覽）。×3 簡單範例。 */

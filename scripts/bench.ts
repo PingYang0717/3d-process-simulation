@@ -16,7 +16,7 @@ import { MeshPlanner, chunkSizeFor } from '../src/core/mesh/planner';
 import { updateStats } from '../src/core/struct/update';
 import type { Vec3 } from '../src/core/types';
 import { BENCH_OPS, DIRS, firstOfMat, loadDoc, volumeOf } from './checks/cases';
-import { drag } from './bench-drag';
+import { commit, drag } from './bench-drag';
 import { probe } from '../src/core/edit/probe';
 
 const args = process.argv.slice(2);
@@ -349,7 +349,10 @@ function isSelf(ov: Overlay, rows: Rows, k: number, a: number, id: number) {
 }
 
 const t0 = performance.now();
-if (sub === 'drag') {
+if (sub === 'commit') {
+  await commit({ scale, tag });
+  process.exit(0);
+} else if (sub === 'drag') {
   await drag({ scale, demo, legacy: args.includes('--legacy'), tag });
   process.exit(0);
 }

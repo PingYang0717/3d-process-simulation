@@ -54,6 +54,15 @@ const LABEL_BATCH = 128;
 /** 一步換掉的磚有這麼多塊還沒有磚內分群時，交給幫手（plan v25 工作包 6.2）。 */
 const LABEL_HELPERS_MIN = 512;
 
+const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+/**
+ * plan v26 W2：交易提交後，主圖層先用新磚表排網格（名牌還在背景算）；名牌算完、apply 回覆時不再重排這些網格塊。
+ * 關掉時行為和之前相同。Node 對照可用環境變數 VOXEL_EARLY_MAIN=0 關掉。
+ */
+export const EARLY_MAIN = { on: env.VOXEL_EARLY_MAIN !== '0' };
+/** 對照用：名牌更新跑到第幾個階段時丟例外（只丟一次；-1＝不丟）。Node 對照用環境變數 VOXEL_FAIL_STRUCTS_AT 設定。 */
+const testHooks = { failStructsAt: Number(env.VOXEL_FAIL_STRUCTS_AT ?? -1) };
+
 export interface OwnerOptions {
   shared: boolean;
   makePool: (slots: Doc['pool'] | null) => HelperPool;
@@ -96,6 +105,8 @@ export class Owner {
   private current: Request | null = null;
   private cancelled = new Set<number>();
   private deferred: Request[] = [];
+  /** 名牌更新期間主圖層讀的新磚表、已經提早排的網格塊（plan v26 W2）。 */
+  private early: { table: BrickTable; keys: Set<number> } | null = null;
 
   constructor(
     private port: Port,
@@ -125,6 +136,8 @@ export class Owner {
       this.writes.push(r);
       void this.pump();
     } else if (this.current?.type === 'previewTo' && r.type === 'slice' && (r.payload as { preview?: boolean })?.preview) this.deferred.push(r);
+    // 主圖層提早排的期間改顯示設定：等名牌更新完再做（避免主圖層一半新表、一半舊表）
+    else if (this.early && r.type === 'setView') this.deferred.push(r);
     else void this.read(r);
   }
 
@@ -371,7 +384,14 @@ export class Owner {
       this.doc.metrics.rulesMs = performance.now() - t0;
       res = await this.finishCommit(id, this.doc.beginCommit(ov, mop, r.value.done, blockKey(this.doc.st, ov, r.value.stop), ids));
     }
-    if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
+    const early = this.early;
+    this.early = null;
+    if (res.changed) this.afterStep(res.changes.map((c) => c.brick), early?.keys ?? null);
+    // 主圖層已經提早送齊：留著的預覽網格現在就拿掉（不用等下一個 main final）
+    if (this.lingering && !this.session && !this.want.main.size) {
+      this.lingering = false;
+      for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
+    }
     return this.stepReply(res, t0);
   }
 
@@ -420,20 +440,40 @@ export class Owner {
    */
   private async finishCommit(id: number, pc: PendingCommit | StepResult): Promise<StepResult> {
     if (!isPending(pc)) return pc;
+    if (this.view.book === 'cur' && EARLY_MAIN.on && pc.changes.length) {
+      // 主圖層的網格不看名牌：現在就用新磚表排；選取圖層會看名牌，碰到的網格塊先拿掉，回覆時再排
+      const chunks = this.planner.afterStep(pc.changes.map((c) => ({ brick: c.brick, before: 0, after: 0 })));
+      const keys = new Set(chunks.map(([x, y, z]) => chunkKey(x, y, z)));
+      this.early = { table: pc.table, keys };
+      this.scheduleChunks('main', chunks, PRIORITY.step);
+      for (const k of keys) this.dropChunk('selection', k);
+    }
     try {
       // 交易提交之後先讓出一次（交易本身要幾十 ms）
       await tick();
       await this.labelChanged(pc.changes);
       const g = pc.structs();
       let r = g.next();
+      let phases = 0;
       while (!r.done) {
         this.progress(id, r.value.phase, r.value.done, r.value.total, false);
+        if (++phases === testHooks.failStructsAt) {
+          testHooks.failStructsAt = -1;
+          throw new Error('test: structs failed');
+        }
         await tick();
         r = g.next();
       }
       return pc.finish(r.value);
     } catch (e) {
       pc.abort();
+      if (this.early) {
+        // 主圖層回到提交前：提早排的網格塊用舊磚表重排；選取圖層也重排
+        const ks = [...this.early.keys].map(chunkVec);
+        this.early = null;
+        this.scheduleChunks('main', ks, PRIORITY.step);
+        this.scheduleChunks('selection', ks, PRIORITY.step);
+      }
       throw e;
     }
   }
@@ -486,10 +526,10 @@ export class Owner {
   }
 
   /** 一步之後（套用、復原、重做、還原）：名牌已經更新；發布 state／structs／summary，排重建網格。 */
-  private afterStep(bricks: Vec3[]) {
+  private afterStep(bricks: Vec3[], skipMain: Set<number> | null = null) {
     const changes = bricks.map((b) => ({ brick: b, before: 0, after: 0 }));
     const chunks = this.planner.afterStep(changes);
-    if (this.view.book === 'cur') this.scheduleChunks('main', chunks, PRIORITY.step);
+    if (this.view.book === 'cur') this.scheduleChunks('main', skipMain ? chunks.filter(([x, y, z]) => !skipMain.has(chunkKey(x, y, z))) : chunks, PRIORITY.step);
     // 選取：key 對應的 id 可能變了（合併、分裂）→ 新舊選取所佔的網格塊都重建
     const before = this.selIds;
     this.resolveSelection();
@@ -584,7 +624,9 @@ export class Owner {
   }
 
   private table(layer: LayerId): BrickTable {
-    return layer === 'main' && this.view.book === 'base' ? this.doc.base : this.doc.cur;
+    if (layer === 'main' && this.view.book === 'base') return this.doc.base;
+    if (layer === 'main' && this.early) return this.early.table;
+    return this.doc.cur;
   }
 
   private resolveSelection() {

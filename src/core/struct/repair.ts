@@ -4,7 +4,7 @@
 import { type BrickTable, forEachBrick } from '../store/table';
 import { bkey } from '../types';
 import { type StructPatch, Structures, fragId } from './graph';
-import { type SlotLabels, fragAt } from './local';
+import { type SlotLabels, fragAt, makeLabels } from './local';
 import { nameByVotes } from './names';
 
 /** 換掉的一塊磚：pre＝st 目前描述的那一版的槽位，post＝表 t 裡的槽位。 */
@@ -14,7 +14,7 @@ export interface RebuildChange {
   post: number;
 }
 
-const NO_FRAGS: SlotLabels = { local: null, frags: [] };
+const NO_FRAGS: SlotLabels = makeLabels(null, []);
 
 /**
  * 從頭重建 t 的分組，名字從 st 目前的名牌沿用。changed＝st 描述的表到 t 換掉的磚（null＝同一張表）。

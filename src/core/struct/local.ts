@@ -16,13 +16,17 @@ export interface SlotLabels {
   frags: Frag[];
 }
 
+/** Frag、SlotLabels 只由這兩個函式建立，欄位順序固定（引擎才能共用同一種物件形狀）。 */
+export const makeFrag = (mat: number, count: number, box: Frag['box'], first: number): Frag => ({ mat, count, box, first });
+export const makeLabels = (local: SlotLabels['local'], frags: Frag[]): SlotLabels => ({ local, frags });
+
 const FULL: Frag['box'] = [0, 0, 0, B - 1, B - 1, B - 1];
 const uniformCache = new Map<number, SlotLabels>();
 /** 整塊同材質的磚（空氣沒有片段）。 */
 export function uniformLabels(m: number): SlotLabels {
   let l = uniformCache.get(m);
   if (!l) {
-    l = { local: null, frags: m === AIR ? [] : [{ mat: m, count: BS, box: FULL, first: 0 }] };
+    l = makeLabels(null, m === AIR ? [] : [makeFrag(m, BS, FULL, 0)]);
     uniformCache.set(m, l);
   }
   return l;
@@ -76,11 +80,11 @@ export function labelBrick(data: Uint8Array): SlotLabels {
       j = i + 256;
       if (z < 15 && !tmp[j] && data[j] === mat) (tmp[j] = id), (stack[top++] = j);
     }
-    frags.push({ mat, count, box: [x0, y0, z0, x1, y1, z1], first: s });
+    frags.push(makeFrag(mat, count, [x0, y0, z0, x1, y1, z1], s));
   }
   const local = frags.length < 256 ? new Uint8Array(BS) : new Uint16Array(BS);
   local.set(tmp);
-  return { local, frags };
+  return makeLabels(local, frags);
 }
 
 /** 打包傳給主執行緒或幫手（複製模式的結果）。 */
@@ -98,7 +102,7 @@ export function unpackLabels(p: PackedLabels): SlotLabels {
   const frags: Frag[] = [];
   for (let k = 0; k < p.frags.length; k += 9) {
     const f = p.frags;
-    frags.push({ mat: f[k], count: f[k + 1], box: [f[k + 2], f[k + 3], f[k + 4], f[k + 5], f[k + 6], f[k + 7]], first: f[k + 8] });
+    frags.push(makeFrag(f[k], f[k + 1], [f[k + 2], f[k + 3], f[k + 4], f[k + 5], f[k + 6], f[k + 7]], f[k + 8]));
   }
-  return { local: p.local.length ? p.local : null, frags };
+  return makeLabels(p.local.length ? p.local : null, frags);
 }

@@ -85,6 +85,12 @@ abstract class BasePool implements HelperPool {
 const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 export const HELPER_DEPTH = { n: Number(env.VOXEL_HELPER_DEPTH ?? 8) };
 
+/**
+ * 同一輪事件迴圈裡準備輸入（prep）的時間上限（ms）：先領數量大的時候 pump 會一口氣準備很多個工作，
+ * 這段時間擁有者收不到查詢。累計超過上限就停，剩下的下一輪再派（ms 設 0＝不限，對照用；環境變數 VOXEL_PUMP_MS）。
+ */
+export const PUMP_BUDGET = { ms: Number(env.VOXEL_PUMP_MS ?? 8) };
+
 /** 真的幫手（Worker）。 */
 export class WorkerPool extends BasePool {
   readonly size: number;
@@ -92,6 +98,9 @@ export class WorkerPool extends BasePool {
   /** 每個幫手手上的工作數。 */
   private load: number[] = [];
   private inflight = new Map<number, { q: Queued; helper: number; t0: number }>();
+  /** 這一輪事件迴圈已花在 prep 的時間；到下一輪（延後的 pump）才歸零。 */
+  private spent = 0;
+  private later: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private ports: Port[],
@@ -114,19 +123,31 @@ export class WorkerPool extends BasePool {
   }
 
   protected pump() {
+    if (this.later) return;
     for (;;) {
       if (!this.queue.length) return;
+      if (PUMP_BUDGET.ms > 0 && this.spent >= PUMP_BUDGET.ms) {
+        this.later = setTimeout(() => {
+          this.later = null;
+          this.spent = 0;
+          this.pump();
+        }, 0);
+        return;
+      }
       // 手上工作最少的幫手；都滿了就等
       let h = 0;
       for (let i = 1; i < this.load.length; i++) if (this.load[i] < this.load[h]) h = i;
       if (this.load[h] >= HELPER_DEPTH.n) return;
       const q = this.queue.shift()!;
       let prep: Prepared<JobKind> | null;
+      const p0 = performance.now();
       try {
         prep = q.prep();
       } catch (e) {
         q.reject(e);
         continue;
+      } finally {
+        this.spent += performance.now() - p0;
       }
       if (!prep) {
         q.resolve(null);
@@ -155,6 +176,8 @@ export class WorkerPool extends BasePool {
 
   dispose() {
     for (const p of this.ports) p.close?.();
+    if (this.later) clearTimeout(this.later);
+    this.later = null;
     this.cancel(() => true);
   }
 }

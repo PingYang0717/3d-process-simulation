@@ -1,0 +1,268 @@
+{
+ "sub": "step",
+ "scale": 3,
+ "demo": 1,
+ "tag": "r7",
+ "at": "2026-12-13T04:39:16.754Z",
+ "node": "v22.23.4",
+ "result": [
+  {
+   "name": "Poly 外推 1",
+   "totalMs": 128.4,
+   "probeMs": 186.7,
+   "rulesMs": 69.4,
+   "commitMs": 4.9,
+   "structMs": 28.4,
+   "historyMs": 0.1,
+   "helperLabelsMs": 0.1,
+   "best": {
+    "rulesMs": 53.1,
+    "structMs": 25.8,
+    "phases": {
+     "1": 19.1,
+     "2": 0.2,
+     "3": 0.4,
+     "4": 3.1,
+     "5": 0.6,
+     "6": 0.7,
+     "7": 0,
+     "8": 0.8
+    }
+   },
+   "reads": 747840,
+   "changed": 62208,
+   "ratio": 12,
+   "bricks": 336,
+   "rows": 31104,
+   "frags": 505,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 1,
+   "phases": {
+    "1": 20.4,
+    "2": 0.2,
+    "3": 0.5,
+    "4": 3.9,
+    "5": 1.3,
+    "6": 0.8,
+    "7": 0,
+    "8": 0.9
+   }
+  },
+  {
+   "name": "fin 外推 1",
+   "totalMs": 193.9,
+   "probeMs": 240,
+   "rulesMs": 83.8,
+   "commitMs": 3,
+   "structMs": 95.5,
+   "historyMs": 0.2,
+   "helperLabelsMs": 28.7,
+   "best": {
+    "rulesMs": 75,
+    "structMs": 80.1,
+    "phases": {
+     "1": 14.7,
+     "2": 0.6,
+     "3": 1.6,
+     "4": 52.7,
+     "5": 4,
+     "6": 1.7,
+     "7": 0,
+     "8": 4.3
+    }
+   },
+   "reads": 2028363,
+   "changed": 126324,
+   "ratio": 16.1,
+   "bricks": 702,
+   "rows": 48582,
+   "frags": 6060,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 1,
+   "phases": {
+    "1": 14.8,
+    "2": 0.9,
+    "3": 1.7,
+    "4": 54.8,
+    "5": 4.4,
+    "6": 2.5,
+    "7": 0,
+    "8": 4.7
+   }
+  },
+  {
+   "name": "fin 平移 1",
+   "totalMs": 548.8,
+   "probeMs": 0,
+   "rulesMs": 341.8,
+   "commitMs": 17.3,
+   "structMs": 183.6,
+   "historyMs": 0.7,
+   "helperLabelsMs": 117.2,
+   "best": {
+    "rulesMs": 315.4,
+    "structMs": 164.6,
+    "phases": {
+     "1": 46.6,
+     "2": 2.6,
+     "3": 3.9,
+     "4": 75,
+     "5": 4.9,
+     "6": 17.5,
+     "7": 0,
+     "8": 6.9
+    }
+   },
+   "reads": 7356958,
+   "changed": 611064,
+   "ratio": 12,
+   "bricks": 2488,
+   "rows": 107676,
+   "frags": 10606,
+   "voteCells": 1642752,
+   "votePairs": 1080,
+   "done": 1,
+   "phases": {
+    "1": 47.8,
+    "2": 3.1,
+    "3": 3.9,
+    "4": 77.3,
+    "5": 8.2,
+    "6": 18.9,
+    "7": 0,
+    "8": 14.8
+   }
+  },
+  {
+   "name": "fin 側面外推 3",
+   "totalMs": 438.1,
+   "probeMs": 1606.1,
+   "rulesMs": 290.3,
+   "commitMs": 5.2,
+   "structMs": 133.1,
+   "historyMs": 0.3,
+   "helperLabelsMs": 104.1,
+   "best": {
+    "rulesMs": 278.5,
+    "structMs": 129,
+    "phases": {
+     "1": 39,
+     "2": 2.2,
+     "3": 3.4,
+     "4": 68,
+     "5": 5.4,
+     "6": 2.8,
+     "7": 0,
+     "8": 4.9
+    }
+   },
+   "reads": 5864132,
+   "changed": 1449684,
+   "ratio": 4,
+   "bricks": 2180,
+   "rows": 53838,
+   "frags": 9549,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 3,
+   "phases": {
+    "1": 40.6,
+    "2": 2.3,
+    "3": 3.5,
+    "4": 70.6,
+    "5": 5.9,
+    "6": 3,
+    "7": 0,
+    "8": 6.3
+   }
+  },
+  {
+   "name": "fin 平移 8",
+   "totalMs": 805.4,
+   "probeMs": 0,
+   "rulesMs": 613.8,
+   "commitMs": 10.8,
+   "structMs": 172.4,
+   "historyMs": 0.4,
+   "helperLabelsMs": 109,
+   "best": {
+    "rulesMs": 589.6,
+    "structMs": 163,
+    "phases": {
+     "1": 56.4,
+     "2": 2.9,
+     "3": 4.2,
+     "4": 70.7,
+     "5": 4.8,
+     "6": 17,
+     "7": 0,
+     "8": 5.1
+    }
+   },
+   "reads": 7806418,
+   "changed": 4434912,
+   "ratio": 1.8,
+   "bricks": 3052,
+   "rows": 107676,
+   "frags": 10373,
+   "voteCells": 1642752,
+   "votePairs": 1296,
+   "done": 8,
+   "phases": {
+    "1": 58.3,
+    "2": 3.2,
+    "3": 4.5,
+    "4": 72.8,
+    "5": 5.6,
+    "6": 18,
+    "7": 0,
+    "8": 5.8
+   }
+  },
+  {
+   "name": "fin 側面外推 8",
+   "totalMs": 535.3,
+   "probeMs": 1622.2,
+   "rulesMs": 379.8,
+   "commitMs": 8,
+   "structMs": 135.9,
+   "historyMs": 0.3,
+   "helperLabelsMs": 88.6,
+   "best": {
+    "rulesMs": 371.7,
+    "structMs": 135.3,
+    "phases": {
+     "1": 44.5,
+     "2": 2.1,
+     "3": 3.5,
+     "4": 66.7,
+     "5": 4.6,
+     "6": 3,
+     "7": 0,
+     "8": 5.2
+    }
+   },
+   "reads": 5870684,
+   "changed": 3487824,
+   "ratio": 1.7,
+   "bricks": 2402,
+   "rows": 53838,
+   "frags": 9437,
+   "voteCells": 0,
+   "votePairs": 0,
+   "done": 8,
+   "phases": {
+    "1": 47.4,
+    "2": 2.7,
+    "3": 3.9,
+    "4": 68.8,
+    "5": 5.8,
+    "6": 3.7,
+    "7": 0,
+    "8": 5.2
+   }
+  }
+ ]
+}

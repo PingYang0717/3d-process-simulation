@@ -436,7 +436,7 @@ async function yieldingChecks() {
   const pick0 = JSON.stringify(await p.c.pick(ray));
   const slice0 = await p.c.slice(sq);
   const v0 = p.c.version;
-  // 1. 進行中每 20 ms 送一次 pick 與 slice：每個查詢 100 ms 內回覆、內容是上一個版本的
+  // 1. 進行中每 20 ms 送一次 pick 與 slice：每個查詢 50 ms 內回覆、內容是上一個版本的
   {
     let applied = false;
     const lat: number[] = [];
@@ -465,7 +465,7 @@ async function yieldingChecks() {
     const r2 = await second;
     const max = Math.max(0, ...lat);
     ok(lat.length >= 3, `進行中的查詢太少（${lat.length} 組）`);
-    const fast = timing(max < 100, `進行中的查詢最慢 ${max.toFixed(0)} ms（要 100 ms 以內）`);
+    const fast = timing(max < 50, `進行中的查詢最慢 ${max.toFixed(0)} ms（要 50 ms 以內）`);
     ok(!wrong, `進行中的查詢有 ${wrong} 組不是上一個版本的答案`);
     ok(r1.version === v0 + 1 && r2.version === v0 + 2, `寫入順序：第一個 ${r1.version}、第二個 ${r2.version}（應為 ${v0 + 1}、${v0 + 2}）`);
     if (lat.length >= 3 && fast && !wrong) pass(`fin 平移 1 進行中 ${lat.length} 組 pick＋slice，最慢 ${max.toFixed(0)} ms，內容都是上一個版本的；之後送的寫入排在後面`);

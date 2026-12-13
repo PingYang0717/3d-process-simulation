@@ -36,7 +36,7 @@ export interface DragRow {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const r1 = (v: number) => Math.round(v * 10) / 10;
 type OwnerStats = { previewRuns: number; previewMs: number };
-const ownerStats = async (c: VoxelClient) => ((await c.call<{ owner?: OwnerStats }>('metrics')).owner ?? { previewRuns: NaN, previewMs: NaN });
+const ownerStats = async (c: VoxelClient) => (((await c.call('metrics')).owner as OwnerStats | undefined) ?? { previewRuns: NaN, previewMs: NaN });
 
 /** 跑一次拖曳（做完會復原）。comps：目前的結構清單。 */
 export async function simulateDrag(c: VoxelClient, comps: Comp[], op: DragOp, legacy: boolean): Promise<DragRow> {

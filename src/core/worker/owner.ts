@@ -9,15 +9,11 @@ import { probe } from '../edit/probe';
 import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
 import { slice } from '../mesh/slice';
-import { type ExportRequest, exportTable } from '../io/export';
-import { type Box, type PushOp, type Vec3, B, unionInto } from '../types';
+import { exportTable } from '../io/export';
+import { type Box, type PushOp, type Vec3, unionInto } from '../types';
 import type { HelperPool } from './pool';
-import {
-  type LoadRequest,
-  type Request,
-  type StepReply,
-  type ViewRequest,
-} from './protocol';
+import { type Handlers, type Request, type StepReply, type ViewRequest } from './protocol';
+import { stepReply } from './reply';
 import { type Port, tick } from './transport';
 import { ownerStats } from './stats';
 import { labelChanged, loadVolume } from './load';
@@ -57,8 +53,8 @@ export class Owner {
     this.pool = opts.makePool(this.doc.pool.shared ? this.doc.pool : null);
     this.queue = new Queue(port, {
       version: () => this.doc.version,
-      write: (r) => this.write(r),
-      query: (type, p) => this.query(type, p),
+      write: (r) => this.run(r, '請求'),
+      query: (r) => this.run(r, '查詢'),
       deferSetView: () => this.meshes.earlyPending,
       afterWrite: (r) => this.verifier.noteOp(r.type, r.payload, this.preview.pvOp),
       idle: () => this.verifier.arm(),
@@ -94,89 +90,131 @@ export class Owner {
     this.queue.listen();
   }
 
-  // ---------------------------------------------------------------- 寫入
+  // ---------------------------------------------------------------- 請求處理
 
-  private async write(r: Request): Promise<unknown> {
-    const p = r.payload as Record<string, unknown>;
-    switch (r.type) {
-      case 'load':
-        return loadVolume(
-          {
-            doc: this.doc,
-            pool: this.pool,
-            publish: this.publish,
-            meshes: this.meshes,
-            verifier: this.verifier,
-            endPreview: () => this.preview.end(),
-            progress: (...a) => this.queue.progress(...a),
-            setNames: (m) => (this.names = m),
-            setFile: (f) => (this.file = f),
-            setDims: (d) => (this.dims = d),
-            clearSelection: () => {
-              this.view.selection = [];
-              this.selIds.clear();
-            },
+  /** 每種請求一個處理函式（型別見 protocol.ts 的 Api；少寫一個或型別不符，編譯不過）。 */
+  private readonly handlers: Handlers = {
+    load: (q, id) =>
+      loadVolume(
+        {
+          doc: this.doc,
+          pool: this.pool,
+          publish: this.publish,
+          meshes: this.meshes,
+          verifier: this.verifier,
+          endPreview: () => this.preview.end(),
+          progress: (...a) => this.queue.progress(...a),
+          setNames: (m) => (this.names = m),
+          setFile: (f) => (this.file = f),
+          setDims: (d) => (this.dims = d),
+          clearSelection: () => {
+            this.view.selection = [];
+            this.selIds.clear();
           },
-          r.id,
-          p as unknown as LoadRequest,
-        );
-      case 'apply':
-        return this.apply(r.id, p as unknown as PushOp | { fromPreview: true });
-      case 'undo':
-      case 'redo': {
-        this.preview.end();
-        const t0 = performance.now();
-        const s = r.type === 'undo' ? this.doc.undo() : this.doc.redo();
-        if (!s) return this.stepReply(null, t0);
-        this.afterStep(s.changes.map((c) => c.brick));
-        return this.stepReply({ done: 1, stop: null, changed: true, version: this.doc.version, changes: s.changes }, t0);
+        },
+        id,
+        q,
+      ),
+    apply: (op, id) => this.apply(id, op),
+    undo: () => this.history('undo'),
+    redo: () => this.history('redo'),
+    reset: () => {
+      this.preview.end();
+      const t0 = performance.now();
+      const res = this.doc.reset();
+      if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
+      return this.stepReply(res, t0);
+    },
+    material: (q, id) => this.apply(id, { kind: 'material', ...q }),
+    previewStart: (q) => this.preview.start(q),
+    previewTo: (q, id) => this.preview.to(id, q),
+    previewCancel: () => {
+      this.preview.end();
+      return null;
+    },
+    rename: (q) => {
+      const old = this.names.get(q.id) ?? `材質 ${q.id}`;
+      this.names.set(q.id, q.name);
+      this.doc.st.rename(q.id, old, q.name);
+      // 原始的結構（「改了哪些」用）也跟著換
+      for (const s of this.doc.baseSnap?.infos ?? []) if (s.comp.mat === q.id && s.comp.label.startsWith(old)) s.comp = { ...s.comp, label: q.name + s.comp.label.slice(old.length) };
+      this.publish.publishStructs(false);
+      return null;
+    },
+    setView: (v) => {
+      this.setView(v);
+      return null;
+    },
+    pick: (p) => {
+      const doc = this.doc;
+      const book = this.view.book;
+      const t = book === 'base' ? doc.base : doc.cur;
+      let st: Parameters<typeof pick>[2] = doc.st;
+      if (book === 'base' && doc.baseSnap) {
+        const snap = doc.baseSnap;
+        const byId = new Map(snap.infos.map((s) => [s.id, s]));
+        st = { byId, structAt: (tt, x, y, z) => doc.st.structAt(tt, x, y, z, snap.owner) };
       }
-      case 'reset': {
-        this.preview.end();
-        const t0 = performance.now();
-        const res = this.doc.reset();
-        if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
-        return this.stepReply(res, t0);
-      }
-      case 'material':
-        return this.apply(r.id, { kind: 'material', ...(p as { keys: string[]; m: number }) });
-      case 'previewStart':
-        return this.preview.start(p as never);
-      case 'previewTo':
-        return this.preview.to(r.id, p as { n: number; seq: number });
-      case 'previewCancel':
-        this.preview.end();
-        return null;
-      case 'rename': {
-        const q = p as { id: number; name: string };
-        const old = this.names.get(q.id) ?? `材質 ${q.id}`;
-        this.names.set(q.id, q.name);
-        this.doc.st.rename(q.id, old, q.name);
-        // 原始的結構（「改了哪些」用）也跟著換
-        for (const s of this.doc.baseSnap?.infos ?? []) if (s.comp.mat === q.id && s.comp.label.startsWith(old)) s.comp = { ...s.comp, label: q.name + s.comp.label.slice(old.length) };
-        this.publish.publishStructs(false);
-        return null;
-      }
-    }
-    throw new Error(`未知的請求 ${r.type}`);
+      if (!this.publish.structsReady) return [];
+      return pick(doc.pool, t, st, this.view.hidden, { origin: p.origin, dir: p.dir }, p.max ?? 8);
+    },
+    slice: (q) => {
+      const doc = this.doc;
+      const table = q.book === 'base' ? doc.base : doc.cur;
+      const ov = q.preview && this.preview.session?.valid ? this.preview.session.overlay : null;
+      return slice({ pool: doc.pool, table, base: doc.base, st: doc.st, ov }, q.axis, q.at, this.publish.viewBox, this.publish.structsReady && q.book !== 'base' ? this.selIds : new Set());
+    },
+    handles: (p) => {
+      const id = this.doc.st.idOfKey(p.key);
+      return id < 0 ? [] : surfaceHandles(this.doc.st, this.doc.cur, id, p.anchor);
+    },
+    probe: (q) => probe(this.doc, q),
+    inspect: (p) => this.pool.run('inspect', () => ({ input: { file: p.file }, transfer: [p.file] }), 100),
+    export: (q) => {
+      // 唯讀：讀目前的磚表（或原始）；片段 transfer 回去
+      const doc = this.doc;
+      const [X, Y, Z] = this.dims;
+      const box: Box = { x0: 0, y0: 0, z0: 0, x1: X - 1, y1: Y - 1, z1: Z - 1 };
+      const c = q.book === 'base' ? null : doc.content();
+      if (c) unionInto(box, c);
+      return exportTable(doc.pool, q.book === 'base' ? doc.base : doc.cur, box, q);
+    },
+    metrics: () => {
+      const doc = this.doc;
+      return { step: doc.metrics, owner: { ...ownerStats }, pool: this.pool.stats, used: doc.pool.used(), bytes: doc.pool.bytes(), pending: this.pool.pending() };
+    },
+    dump: async () => {
+      // 對照用：目前內容的外框與格子、結構清單
+      const doc = this.doc;
+      const box = doc.content();
+      const data = box ? (await import('../store/table')).readBox(doc.pool, doc.cur, box) : new Uint8Array(0);
+      return { version: doc.version, box, data, comps: doc.st.list() };
+    },
+    idle: async () => {
+      // 對照用：等網格都送完
+      while (this.pool.pending() || this.queue.working || this.meshes.flushQueued) await new Promise((r) => setTimeout(r, 1));
+      return { version: this.doc.version };
+    },
+  };
+
+  /** 佇列呼叫的入口：依請求名稱找處理函式。 */
+  private run(r: Request, what: string): unknown {
+    const h = this.handlers[r.type] as ((payload: unknown, id: number) => unknown) | undefined;
+    if (!h) throw new Error(`未知的${what} ${r.type}`);
+    return h(r.payload, r.id);
+  }
+
+  private history(which: 'undo' | 'redo'): StepReply {
+    this.preview.end();
+    const t0 = performance.now();
+    const s = which === 'undo' ? this.doc.undo() : this.doc.redo();
+    if (!s) return this.stepReply(null, t0);
+    this.afterStep(s.changes.map((c) => c.brick));
+    return this.stepReply({ done: 1, stop: null, changed: true, version: this.doc.version, changes: s.changes }, t0);
   }
 
   private stepReply(res: StepResult | null, t0: number): StepReply {
-    const m = this.doc.metrics;
-    let box: Box | null = null;
-    for (const c of res?.changes ?? []) {
-      const [bx, by, bz] = c.brick;
-      const b = { x0: bx * B, y0: by * B, z0: bz * B, x1: bx * B + 15, y1: by * B + 15, z1: bz * B + 15 };
-      box = box ? { x0: Math.min(box.x0, b.x0), y0: Math.min(box.y0, b.y0), z0: Math.min(box.z0, b.z0), x1: Math.max(box.x1, b.x1), y1: Math.max(box.y1, b.y1), z1: Math.max(box.z1, b.z1) } : b;
-    }
-    return {
-      version: this.doc.version,
-      changed: !!res?.changed,
-      done: res?.done ?? 0,
-      stop: res?.stop ?? null,
-      box,
-      ms: { total: performance.now() - t0, rules: m.rulesMs, commit: m.commitMs, struct: m.structMs, history: m.historyMs },
-    };
+    return stepReply(this.doc, res, t0);
   }
 
   private async apply(id: number, op: PushOp | { fromPreview: true }): Promise<StepReply> {
@@ -277,64 +315,4 @@ export class Owner {
     this.meshes.viewChanged(bookChanged, mats, before);
   }
 
-  // ---------------------------------------------------------------- 唯讀查詢
-
-  private async query(type: string, p: Record<string, unknown>): Promise<unknown> {
-    const doc = this.doc;
-    switch (type) {
-      case 'setView':
-        this.setView(p as unknown as ViewRequest);
-        return null;
-      case 'pick': {
-        const book = this.view.book;
-        const t = book === 'base' ? doc.base : doc.cur;
-        let st: Parameters<typeof pick>[2] = doc.st;
-        if (book === 'base' && doc.baseSnap) {
-          const snap = doc.baseSnap;
-          const byId = new Map(snap.infos.map((s) => [s.id, s]));
-          st = { byId, structAt: (tt, x, y, z) => doc.st.structAt(tt, x, y, z, snap.owner) };
-        }
-        if (!this.publish.structsReady) return [];
-        return pick(doc.pool, t, st, this.view.hidden, { origin: p.origin as Vec3, dir: p.dir as Vec3 }, (p.max as number) ?? 8);
-      }
-      case 'slice': {
-        const q = p as { axis: 0 | 1 | 2; at: number; book?: 'base' | 'cur'; preview?: boolean };
-        const table = q.book === 'base' ? doc.base : doc.cur;
-        const ov = q.preview && this.preview.session?.valid ? this.preview.session.overlay : null;
-        return slice({ pool: doc.pool, table, base: doc.base, st: doc.st, ov }, q.axis, q.at, this.publish.viewBox, this.publish.structsReady && q.book !== 'base' ? this.selIds : new Set());
-      }
-      case 'handles': {
-        const id = doc.st.idOfKey(p.key as string);
-        return id < 0 ? [] : surfaceHandles(doc.st, doc.cur, id, p.anchor as Vec3);
-      }
-      case 'probe':
-        return probe(doc, p as never);
-      case 'inspect': {
-        const file = p.file as ArrayBuffer;
-        return this.pool.run('inspect', () => ({ input: { file }, transfer: [file] }), 100);
-      }
-      case 'export': {
-        // 唯讀：讀目前的磚表（或原始）；片段 transfer 回去
-        const q = p as unknown as ExportRequest & { book?: 'base' | 'cur' };
-        const [X, Y, Z] = this.dims;
-        const box: Box = { x0: 0, y0: 0, z0: 0, x1: X - 1, y1: Y - 1, z1: Z - 1 };
-        const c = q.book === 'base' ? null : doc.content();
-        if (c) unionInto(box, c);
-        return exportTable(doc.pool, q.book === 'base' ? doc.base : doc.cur, box, q);
-      }
-      case 'metrics':
-        return { step: doc.metrics, owner: { ...ownerStats }, pool: this.pool.stats, used: doc.pool.used(), bytes: doc.pool.bytes(), pending: this.pool.pending() };
-      case 'dump': {
-        // 對照用：目前內容的外框與格子、結構清單
-        const box = doc.content();
-        const data = box ? (await import('../store/table')).readBox(doc.pool, doc.cur, box) : new Uint8Array(0);
-        return { version: doc.version, box, data, comps: doc.st.list() };
-      }
-      case 'idle':
-        // 對照用：等網格都送完
-        while (this.pool.pending() || this.queue.working || this.meshes.flushQueued) await new Promise((r) => setTimeout(r, 1));
-        return { version: doc.version };
-    }
-    throw new Error(`未知的查詢 ${type}`);
-  }
 }

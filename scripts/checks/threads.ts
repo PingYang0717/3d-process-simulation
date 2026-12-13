@@ -13,6 +13,7 @@ import type { ChunkMesh } from '../../src/core/mesh/greedy';
 import type { Comp, PushOp, Vec3 } from '../../src/core/types';
 import { eqBytes, ok, pass, rng, section, timing } from './util';
 import { isPending } from '../../src/core/doc';
+import type { Dump } from '../../src/core/worker/protocol';
 import { runOp, runSync } from '../../src/core/edit/engine';
 import { checkInvariants } from '../../src/core/history/history';
 import { loadDoc } from './cases';
@@ -64,13 +65,7 @@ function start(cfg: Cfg, env: Record<string, string> = {}): Probe {
   return new Probe(cfg, new VoxelClient(nodePort(w)));
 }
 
-interface Dump {
-  version: number;
-  box: unknown;
-  data: Uint8Array;
-  comps: Comp[];
-}
-const dump = (p: Probe) => p.c.call<Dump>('dump');
+const dump = (p: Probe) => p.c.call('dump');
 
 function sameDump(a: Dump, b: Dump) {
   return JSON.stringify(a.box) === JSON.stringify(b.box) && eqBytes(a.data, b.data) && JSON.stringify(a.comps) === JSON.stringify(b.comps);

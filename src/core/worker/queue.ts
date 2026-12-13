@@ -14,8 +14,8 @@ export class Cancelled extends Error {
 export interface QueueDeps {
   /** 目前的版本號（請求帶的版本和它不同就回 stale）。 */
   version(): number;
-  write(r: Request): Promise<unknown>;
-  query(type: string, payload: Record<string, unknown>): Promise<unknown>;
+  write(r: Request): unknown;
+  query(r: Request): unknown;
   /** 主圖層提早排的期間改顯示設定：等名牌更新完再做（避免主圖層一半新表、一半舊表）。 */
   deferSetView(): boolean;
   /** 一個寫入做完了（不論成功、失敗或取消）。 */
@@ -108,7 +108,7 @@ export class Queue {
   private async read(r: Request) {
     try {
       if (r.version !== undefined && r.version !== this.d.version()) throw new Error('stale');
-      const result = await this.d.query(r.type, r.payload as Record<string, unknown>);
+      const result = await this.d.query(r);
       this.reply({ id: r.id, ok: true, result });
     } catch (e) {
       this.reply({ id: r.id, ok: false, error: String((e as Error)?.message ?? e) });

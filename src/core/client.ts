@@ -5,10 +5,13 @@ import type { ChunkMesh } from './mesh/greedy';
 import type { PickHit } from './mesh/pick';
 import type { SliceData } from './mesh/slice';
 import type { FaceHandle } from './mesh/handles';
-import type { ProbeResult } from './edit/probe';
-import type { ExportRequest, ExportResult } from './io/export';
+import type { ProbeQuery, ProbeResult } from './edit/probe';
+import type { PreviewQuery } from './edit/session';
+import type { ExportRequest } from './io/export';
 import type { Block, Box, Comp, PushOp, Vec3 } from './types';
 import {
+  type Api,
+  type ApiName,
   type LoadInfo,
   type LoadSource,
   type MaterialName,
@@ -164,12 +167,16 @@ export class VoxelClient {
     return () => this.listeners[k].delete(fn);
   }
 
-  /** 送一個請求。 */
-  call<T = unknown>(type: string, payload: unknown = null, o: CallOptions = {}): Promise<T> & { id: number } {
+  /** 送一個請求。內容與回覆的型別由 protocol.ts 的 Api 決定；沒有內容的請求不必傳 payload。 */
+  call<K extends ApiName>(type: K, ...a: Api[K]['req'] extends null ? [payload?: null, o?: CallOptions] : [payload: Api[K]['req'], o?: CallOptions]): Promise<Api[K]['res']> & { id: number } {
+    return this.send(type, (a[0] ?? null) as Api[K]['req'], a[1]) as Promise<Api[K]['res']> & { id: number };
+  }
+
+  private send(type: string, payload: unknown, o: CallOptions = {}): Promise<unknown> & { id: number } {
     const id = ++this.seq;
-    const p = new Promise<T>((resolve, reject) => {
-      this.waiting.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress: o.onProgress });
-    }) as Promise<T> & { id: number };
+    const p = new Promise<unknown>((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject, onProgress: o.onProgress });
+    }) as Promise<unknown> & { id: number };
     p.id = id;
     this.port.post({ id, type, version: o.version, payload }, o.transfer ?? []);
     return p;
@@ -180,18 +187,18 @@ export class VoxelClient {
   }
 
   /** 同一種查詢同時只送一個；送出去還沒回來時再來的只保留最新的（等著的都拿最新的結果）。 */
-  private latestCall<T>(slotKey: string, type: string, payload: unknown): Promise<T> {
+  private latestCall<K extends ApiName>(slotKey: string, type: K, payload: Api[K]['req']): Promise<Api[K]['res']> {
     let l = this.latest.get(slotKey);
     if (!l) this.latest.set(slotKey, (l = { busy: false, next: [] }));
     const slot = l;
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<Api[K]['res']>((resolve, reject) => {
       slot.next.push({ payload, resolve: resolve as (v: unknown) => void, reject });
       const go = () => {
         if (slot.busy || !slot.next.length) return;
         const batch = slot.next;
         slot.next = [];
         slot.busy = true;
-        this.call(type, batch[batch.length - 1].payload).then(
+        this.send(type, batch[batch.length - 1].payload).then(
           (r) => {
             slot.busy = false;
             batch.forEach((b) => b.resolve(r));
@@ -226,7 +233,7 @@ export class VoxelClient {
 
   load(src: LoadSource, materials: MaterialName[], onProgress?: (p: ProgressInfo) => void): Promise<LoadInfo> {
     const transfer = 'file' in src ? [src.file] : 'data' in src ? [src.data.buffer as ArrayBuffer] : [];
-    return this.call<LoadInfo>('load', { src, materials }, { transfer, onProgress });
+    return this.call('load', { src, materials }, { transfer, onProgress });
   }
 
   inspect(file: ArrayBuffer) {
@@ -238,32 +245,32 @@ export class VoxelClient {
   }
 
   async pick(ray: { origin: Vec3; dir: Vec3 }, max = 8): Promise<PickHit[]> {
-    const hits = await this.latestCall<PickHit[]>('pick', 'pick', { origin: this.toCore(ray.origin), dir: ray.dir, max });
+    const hits = await this.latestCall('pick', 'pick', { origin: this.toCore(ray.origin), dir: ray.dir, max });
     return hits.map((h) => ({ ...h, cell: this.toFront(h.cell) }));
   }
 
   /** 畫面未使用；check threads 在用（plan v27 第 12 節，這一輪保留）。 */
   async slice(q: { book: 'base' | 'cur'; axis: 0 | 1 | 2; at: number; preview?: boolean }): Promise<SliceData> {
     const at = q.at + this.origin[q.axis];
-    const s = await this.latestCall<SliceData>(`slice${q.axis}`, 'slice', { ...q, at });
+    const s = await this.latestCall(`slice${q.axis}`, 'slice', { ...q, at });
     return { ...s, at: s.at - this.origin[s.axis], box: this.boxOut(s.box)! };
   }
 
   async handles(key: string, anchor: Vec3): Promise<FaceHandle[]> {
-    const hs = await this.call<FaceHandle[]>('handles', { key, anchor: this.toCore(anchor) });
+    const hs = await this.call('handles', { key, anchor: this.toCore(anchor) });
     return hs.map((h) => ({ ...h, pos: this.toFront(h.pos) }));
   }
 
-  probe(q: { keys: string[]; kind: 'push' | 'translate'; dir?: Vec3 }): Promise<ProbeResult> {
+  probe(q: ProbeQuery): Promise<ProbeResult> {
     return this.call('probe', q);
   }
 
   /** 正在飛的 previewTo（abortTo 用）。 */
   private pvFly: number | null = null;
   preview = {
-    start: (q: { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 }) => this.call('previewStart', q),
+    start: (q: PreviewQuery) => this.call('previewStart', q),
     to: (n: number): Promise<PreviewReply> => {
-      const p = this.call<PreviewReply>('previewTo', { n, seq: ++this.previewSeq });
+      const p = this.call('previewTo', { n, seq: ++this.previewSeq });
       this.pvFly = p.id;
       return p
         .then((r) => ({ ...r, stop: this.blockOut(r.stop), box: this.boxOut(r.box) }))
@@ -286,7 +293,7 @@ export class VoxelClient {
   /** 正在算的那一步（取消用）。 */
   private applying = 0;
   async apply(op: PushOp | { fromPreview: true }, onProgress?: (p: ProgressInfo) => void): Promise<StepReply> {
-    const p = this.call<StepReply>('apply', op, { onProgress });
+    const p = this.call('apply', op, { onProgress });
     this.applying = p.id;
     try {
       return this.stepOut(await p);
@@ -303,26 +310,26 @@ export class VoxelClient {
     return this.call('rename', { id, name });
   }
   async material(keys: string[], m: number): Promise<StepReply> {
-    return this.stepOut(await this.call<StepReply>('material', { keys, m }));
+    return this.stepOut(await this.call('material', { keys, m }));
   }
   async undo() {
-    return this.stepOut(await this.call<StepReply>('undo'));
+    return this.stepOut(await this.call('undo'));
   }
   async redo() {
-    return this.stepOut(await this.call<StepReply>('redo'));
+    return this.stepOut(await this.call('redo'));
   }
   async reset() {
-    return this.stepOut(await this.call<StepReply>('reset'));
+    return this.stepOut(await this.call('reset'));
   }
 
   /** 匯出（擁有者逐層讀磚，回一串片段；這裡接成 Blob，不在主執行緒組大陣列）。 */
   async export(req: ExportRequest & { book?: 'base' | 'cur' }): Promise<{ blob: Blob; dims: Vec3; bytes: number }> {
-    const r = await this.call<ExportResult>('export', req);
+    const r = await this.call('export', req);
     return { blob: new Blob(r.parts as BlobPart[], { type: 'application/octet-stream' }), dims: r.dims, bytes: r.bytes };
   }
 
   metrics() {
-    return this.call<Record<string, unknown>>('metrics');
+    return this.call('metrics');
   }
 
   /** 等網格都送完（對照與基準用）。 */

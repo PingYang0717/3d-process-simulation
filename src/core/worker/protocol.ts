@@ -1,17 +1,81 @@
 // 擁有者與前端之間的訊息（plan v24 §3.2）：只用可序列化的純資料，之後可以換成遠端服務。
 import type { ChunkMesh } from '../mesh/greedy';
 import type { LayerId } from '../mesh/faces';
-import type { Block, Box, Comp, Vec3 } from '../types';
+import type { Block, Box, Comp, PushOp, Vec3 } from '../types';
+import type { PickHit } from '../mesh/pick';
+import type { SliceData } from '../mesh/slice';
+import type { FaceHandle } from '../mesh/handles';
+import type { ProbeQuery, ProbeResult } from '../edit/probe';
+import type { PreviewQuery } from '../edit/session';
+import type { ExportRequest, ExportResult } from '../io/export';
 
 export type { LayerId, ChunkMesh };
 
-export interface Request {
-  id: number;
-  type: string;
-  /** 有帶時必須是擁有者目前的版本，否則回錯誤 stale。 */
-  version?: number;
-  payload: unknown;
+/**
+ * 每種請求的內容與回覆（plan v27 R5 第 7.1 節）：在這裡宣告一次，客戶端的 call 與擁有者的處理函式表都由它帶出型別。
+ * 沒有內容的請求 req 是 null。傳輸的物件形狀不變（{ id, type, version, payload }）。
+ */
+export interface Api {
+  load: { req: LoadRequest; res: LoadInfo };
+  apply: { req: PushOp | { fromPreview: true }; res: StepReply };
+  undo: { req: null; res: StepReply };
+  redo: { req: null; res: StepReply };
+  reset: { req: null; res: StepReply };
+  material: { req: { keys: string[]; m: number }; res: StepReply };
+  rename: { req: { id: number; name: string }; res: null };
+  previewStart: { req: PreviewQuery; res: { version: number } };
+  previewTo: { req: { n: number; seq: number }; res: PreviewReply };
+  previewCancel: { req: null; res: null };
+  setView: { req: ViewRequest; res: null };
+  pick: { req: { origin: Vec3; dir: Vec3; max?: number }; res: PickHit[] };
+  slice: { req: { axis: 0 | 1 | 2; at: number; book?: 'base' | 'cur'; preview?: boolean }; res: SliceData };
+  handles: { req: { key: string; anchor: Vec3 }; res: FaceHandle[] };
+  probe: { req: ProbeQuery; res: ProbeResult };
+  inspect: { req: { file: ArrayBuffer }; res: unknown };
+  export: { req: ExportRequest & { book?: 'base' | 'cur' }; res: ExportResult };
+  metrics: { req: null; res: Record<string, unknown> };
+  dump: { req: null; res: Dump };
+  idle: { req: null; res: { version: number } };
 }
+
+export type ApiName = keyof Api;
+
+/** 對照用：目前內容的外框與格子、結構清單。 */
+export interface Dump {
+  version: number;
+  box: Box | null;
+  data: Uint8Array;
+  comps: Comp[];
+}
+
+/** 每種請求是寫入還是唯讀。少寫一種編譯不過。 */
+const KIND: { [K in ApiName]: 'write' | 'read' } = {
+  load: 'write',
+  apply: 'write',
+  undo: 'write',
+  redo: 'write',
+  reset: 'write',
+  material: 'write',
+  rename: 'write',
+  previewStart: 'write',
+  previewTo: 'write',
+  previewCancel: 'write',
+  setView: 'read',
+  pick: 'read',
+  slice: 'read',
+  handles: 'read',
+  probe: 'read',
+  inspect: 'read',
+  export: 'read',
+  metrics: 'read',
+  dump: 'read',
+  idle: 'read',
+};
+
+export type Request = { [K in ApiName]: { id: number; type: K; version?: number; payload: Api[K]['req'] } }[ApiName];
+
+/** 擁有者端的處理函式表：每種請求一個收 req、回 res 的函式（id＝請求編號，讓出與進度用）。 */
+export type Handlers = { [K in ApiName]: (payload: Api[K]['req'], id: number) => Api[K]['res'] | Promise<Api[K]['res']> };
 export type Response = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string };
 export interface ProgressInfo {
   phase: string;
@@ -138,7 +202,7 @@ export const isProgress = (m: unknown): m is ProgressMsg => typeof m === 'object
 export const isCancel = (m: unknown): m is Cancel => typeof m === 'object' && m !== null && 'cancel' in m;
 
 /** 寫入類（嚴格依序）。預覽也排在這裡（新的 previewTo 會取消舊的）。 */
-export const WRITES = new Set(['load', 'apply', 'undo', 'redo', 'reset', 'previewStart', 'previewTo', 'previewCancel', 'material', 'rename']);
+export const WRITES: ReadonlySet<string> = new Set(Object.entries(KIND).filter(([, k]) => k === 'write').map(([n]) => n));
 
 /** 訊息裡可以轉移的緩衝（ChunkMesh 的陣列等）。 */
 export function transferables(v: unknown, out: Transferable[] = [], seen = new Set<unknown>(), depth = 0): Transferable[] {

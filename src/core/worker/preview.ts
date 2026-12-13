@@ -15,8 +15,8 @@ const PREVIEW_MAX_CHUNKS = 64;
 
 /** 預覽需要從網格排程拿到的東西（建構時傳入）。 */
 export interface PreviewMeshes {
-  /** 目前的網格規劃器（載入新檔案時會換一個）。 */
-  planner(): MeshPlanner;
+  /** 目前的網格規劃器（載入新檔案時會換一個，所以每次用的時候再讀）。 */
+  readonly planner: MeshPlanner;
   viewSpec(): { hidden: Uint8Array; selection: Set<number> };
   schedule(layer: LayerId, key: number, priority: number, prep: () => { input: MeshChunkInput; transfer?: Transferable[] } | null): void;
   /** 拿掉預覽圖層的網格塊（keep 裡的留著；不給＝全拿掉）。 */
@@ -69,13 +69,13 @@ export class Preview {
     }
     const box = s.overlay.changedBox();
     const bricks = s.overlay.touchedBricks();
-    const chunks = meshes.planner().afterStep(bricks.map((b) => ({ brick: b, before: 0, after: 0 })));
+    const chunks = meshes.planner.afterStep(bricks.map((b) => ({ brick: b, before: 0, after: 0 })));
     const meshed = chunks.length <= PREVIEW_MAX_CHUNKS;
     this.previewSeq++;
     const keep = new Set<number>();
     if (meshed) {
       // 預覽的暫存層會繼續變：顯示碼現在就讀好（之後的工作只做合併）
-      const n = meshes.planner().n;
+      const n = meshes.planner.n;
       for (const [cx, cy, cz] of chunks) {
         const key = chunkKey(cx, cy, cz);
         keep.add(key);

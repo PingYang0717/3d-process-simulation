@@ -2,20 +2,16 @@
 // plan v25 工作包 5），讓出時處理取消與唯讀查詢（訊息處理函式只會在讓出時被叫到，所以唯讀查詢讀的一定是上一個已提交的版本）。
 // 交易提交之後的名牌更新也分段讓出，但不可取消；「套用名牌 → 歷史 → 發布」不讓出。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
 import { demoComplexVolume, demoVolume } from '../demo';
-import { flags } from '../flags';
 import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { type MoveOp, blockKey, runOp } from '../edit/engine';
 import { probe } from '../edit/probe';
-import { type LayerId, candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../mesh/faces';
-import { type ChunkMesh, chunkKey, chunkVec } from '../mesh/greedy';
 import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
 import { MeshPlanner, PRIORITY, chunkSizeFor } from '../mesh/planner';
 import { slice } from '../mesh/slice';
 import { type ExportRequest, exportTable } from '../io/export';
 import { assemble, type BuildBatch } from '../store/build';
-import type { BrickTable } from '../store/table';
 import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
 import { type Box, type PushOp, type Vec3, B, BS, unionInto } from '../types';
@@ -36,6 +32,7 @@ import {
 } from './protocol';
 import { type Port, tick } from './transport';
 import { ownerStats } from './stats';
+import { Meshes } from './meshes';
 import { Preview } from './preview';
 import { Publish } from './publish';
 import { Verifier } from './verifier';
@@ -46,8 +43,6 @@ class Cancelled extends Error {
   }
 }
 
-/** 一次 meshes 事件最多幾個網格塊。 */
-const EVENT_CHUNKS = 32;
 /** 一個 labelBricks 工作幾塊磚。 */
 const LABEL_BATCH = 128;
 /** 一步換掉的磚有這麼多塊還沒有磚內分群時，交給幫手（plan v25 工作包 6.2）。 */
@@ -63,22 +58,9 @@ export class Owner {
   readonly pool: HelperPool;
   private names = new Map<number, string>();
   private dims: Vec3 = [0, 0, 0];
-  private planner = new MeshPlanner(32);
   /** 目前的顯示設定（selection＝key，每次用的時候換成 id）。 */
   private view = { book: 'cur' as 'base' | 'cur', hidden: new Uint8Array(256), selection: [] as string[] };
   private selIds = new Set<number>();
-  /** 選取圖層可能有面的網格塊（plan v25 工作包 2.1）：null＝要重算；selChunkVer＝算的時候的 doc.version。 */
-  private selChunkKeys: Set<number> | null = null;
-  private selChunkVer = -1;
-  /** 每個圖層：網格塊 → 最新一次排的工作編號；已經送到前端的網格塊。 */
-  private want: Record<LayerId, Map<number, number>> = { main: new Map(), selection: new Map(), preview: new Map() };
-  private present: Record<LayerId, Set<number>> = { main: new Set(), selection: new Set(), preview: new Set() };
-  private outbox: Record<LayerId, { chunks: ChunkMesh[]; removed: number[] }> = { main: { chunks: [], removed: [] }, selection: { chunks: [], removed: [] }, preview: { chunks: [], removed: [] } };
-  private flushQueued = false;
-  private needFinal: Record<LayerId, boolean> = { main: false, selection: false, preview: false };
-  private meshSeq = 0;
-  /** 預覽提交了，預覽的網格等 main 重建完再拿掉。 */
-  private lingering = false;
   /** 原始檔案（匯出用）。 */
   file: ArrayBuffer | null = null;
 
@@ -88,9 +70,8 @@ export class Owner {
   private current: Request | null = null;
   private cancelled = new Set<number>();
   private deferred: Request[] = [];
-  /** 名牌更新期間主圖層讀的新磚表、已經提早排的網格塊（plan v26 W2）。 */
-  private early: { table: BrickTable; keys: Set<number> } | null = null;
   readonly verifier: Verifier;
+  private readonly meshes: Meshes;
   private readonly publish: Publish;
   private readonly preview: Preview;
 
@@ -100,22 +81,20 @@ export class Owner {
   ) {
     this.doc = new Doc((id) => this.names.get(id) ?? `材質 ${id}`, opts.shared);
     this.pool = opts.makePool(this.doc.pool.shared ? this.doc.pool : null);
-    this.publish = new Publish({ doc: this.doc, pool: this.pool, emit: (e) => this.emit(e), dims: () => this.dims, chunkSize: () => this.planner.n });
+    this.meshes = new Meshes({
+      doc: this.doc,
+      pool: this.pool,
+      emit: (e) => this.emit(e),
+      view: () => this.view,
+      selIds: () => this.selIds,
+      structsReady: () => this.publish.structsReady,
+      hasSession: () => !!this.preview.session,
+    });
+    this.publish = new Publish({ doc: this.doc, pool: this.pool, emit: (e) => this.emit(e), dims: () => this.dims, chunkSize: () => this.meshes.planner.n });
     this.preview = new Preview({
       doc: this.doc,
       yieldPoint: (id) => this.yieldPoint(id),
-      meshes: {
-        planner: () => this.planner,
-        viewSpec: () => this.viewSpec(),
-        schedule: (l, k, p, prep) => this.schedule(l, k, p, prep),
-        dropPreview: (keep) => {
-          for (const k of [...this.present.preview, ...this.want.preview.keys()]) if (!keep?.has(k)) this.dropChunk('preview', k);
-        },
-        hasPreview: () => !!this.present.preview.size || !!this.want.preview.size,
-        clearLingering: () => {
-          this.lingering = false;
-        },
-      },
+      meshes: this.meshes,
     });
     this.verifier = new Verifier({
       doc: this.doc,
@@ -125,7 +104,7 @@ export class Owner {
       interrupted: () => this.busy || this.writes.length > 0 || !!this.preview.session,
       repaired: () => {
         this.resolveSelection();
-        this.rebuildAll('selection', null);
+        this.meshes.rebuildAll('selection', null);
         this.publish.publishStructs(true);
         this.publish.emitState();
       },
@@ -153,7 +132,7 @@ export class Owner {
       void this.pump();
     } else if (this.current?.type === 'previewTo' && r.type === 'slice' && (r.payload as { preview?: boolean })?.preview) this.deferred.push(r);
     // 主圖層提早排的期間改顯示設定：等名牌更新完再做（避免主圖層一半新表、一半舊表）
-    else if (this.early && r.type === 'setView') this.deferred.push(r);
+    else if (this.meshes.earlyPending && r.type === 'setView') this.deferred.push(r);
     else void this.read(r);
   }
 
@@ -345,15 +324,14 @@ export class Owner {
     this.publish.structsReady = false;
     this.verifier.verifiedVersion = -1;
     this.publish.clearPublished();
-    this.planner = new MeshPlanner(chunkSizeFor(X * Y * Z));
     this.view.selection = [];
     this.selIds.clear();
-    this.selChunkKeys = null;
+    this.meshes.reset(new MeshPlanner(chunkSizeFor(X * Y * Z)));
     this.publish.updateViewBox(true);
     this.publish.emitState();
     // 網格：全量（離 target 近的先）
-    this.rebuildAll('main', q.target ?? null);
-    this.rebuildAll('selection', null);
+    this.meshes.rebuildAll('main', q.target ?? null);
+    this.meshes.rebuildAll('selection', null);
     // 磚內名牌：分批交給幫手
     t0 = performance.now();
     const slots = [...new Set(Array.from(t.cells).filter((c) => c >= 0))];
@@ -379,7 +357,7 @@ export class Owner {
       res = await this.finishCommit(id, s.beginCommit());
       // 預覽的網格留到 main 圖層重建完才拿掉（不會先閃回舊的）
       this.preview.session = null;
-      this.lingering = true;
+      this.meshes.lingerPreview();
       if (!res.changed) this.preview.end();
     } else if (op.kind === 'material') {
       this.preview.end();
@@ -399,14 +377,10 @@ export class Owner {
       this.doc.metrics.rulesMs = performance.now() - t0;
       res = await this.finishCommit(id, this.doc.beginCommit(ov, mop, r.value.done, blockKey(this.doc.st, ov, r.value.stop), ids));
     }
-    const early = this.early;
-    this.early = null;
-    if (res.changed) this.afterStep(res.changes.map((c) => c.brick), early?.keys ?? null);
+    const early = this.meshes.takeEarly();
+    if (res.changed) this.afterStep(res.changes.map((c) => c.brick), early);
     // 主圖層已經提早送齊：留著的預覽網格現在就拿掉（不用等下一個 main final）
-    if (this.lingering && !this.preview.session && !this.want.main.size) {
-      this.lingering = false;
-      for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
-    }
+    this.meshes.settleLingering();
     return this.stepReply(res, t0);
   }
 
@@ -455,14 +429,7 @@ export class Owner {
    */
   private async finishCommit(id: number, pc: PendingCommit | StepResult): Promise<StepResult> {
     if (!isPending(pc)) return pc;
-    if (this.view.book === 'cur' && flags.earlyMain && pc.changes.length) {
-      // 主圖層的網格不看名牌：現在就用新磚表排；選取圖層會看名牌，碰到的網格塊先拿掉，回覆時再排
-      const chunks = this.planner.afterStep(pc.changes.map((c) => ({ brick: c.brick, before: 0, after: 0 })));
-      const keys = new Set(chunks.map(([x, y, z]) => chunkKey(x, y, z)));
-      this.early = { table: pc.table, keys };
-      this.scheduleChunks('main', chunks, PRIORITY.step);
-      for (const k of keys) this.dropChunk('selection', k);
-    }
+    this.meshes.beginEarly(pc);
     try {
       // 交易提交之後先讓出一次（交易本身要幾十 ms）
       await tick();
@@ -482,168 +449,30 @@ export class Owner {
       return pc.finish(r.value);
     } catch (e) {
       pc.abort();
-      if (this.early) {
-        // 主圖層回到提交前：提早排的網格塊用舊磚表重排；選取圖層也重排
-        const ks = [...this.early.keys].map(chunkVec);
-        this.early = null;
-        this.scheduleChunks('main', ks, PRIORITY.step);
-        this.scheduleChunks('selection', ks, PRIORITY.step);
-      }
+      this.meshes.abortEarly();
       throw e;
     }
   }
 
   /** 一步之後（套用、復原、重做、還原）：名牌已經更新；發布 state／structs／summary，排重建網格。 */
   private afterStep(bricks: Vec3[], skipMain: Set<number> | null = null) {
-    const changes = bricks.map((b) => ({ brick: b, before: 0, after: 0 }));
-    const chunks = this.planner.afterStep(changes);
-    if (this.view.book === 'cur') this.scheduleChunks('main', skipMain ? chunks.filter(([x, y, z]) => !skipMain.has(chunkKey(x, y, z))) : chunks, PRIORITY.step);
+    const chunks = this.meshes.stepMain(bricks, skipMain);
     // 選取：key 對應的 id 可能變了（合併、分裂）→ 新舊選取所佔的網格塊都重建
     const before = this.selIds;
     this.resolveSelection();
     const changedSel = before.size !== this.selIds.size || [...before].some((i) => !this.selIds.has(i));
-    const sel = changedSel ? this.planner.selection(this.doc.st, [...before, ...this.selIds]) : [];
-    // before 的結構可能已經不在 st 裡：用它們上一版占的網格塊（present）補上
-    if (changedSel) for (const k of this.present.selection) sel.push(chunkVec(k));
-    this.scheduleChunks('selection', dedupe([...chunks, ...sel]), PRIORITY.step);
+    this.meshes.stepSelection(chunks, changedSel ? [...before, ...this.selIds] : null);
     this.publish.updateViewBox(false);
     this.publish.publishStructs(false);
     this.publish.emitState();
     this.publish.emitSummary();
   }
 
-  // ---------------------------------------------------------------- 網格
-
-  private viewSpec() {
-    return { hidden: this.view.hidden, selection: this.selIds };
-  }
-
-  private table(layer: LayerId): BrickTable {
-    if (layer === 'main' && this.view.book === 'base') return this.doc.base;
-    if (layer === 'main' && this.early) return this.early.table;
-    return this.doc.cur;
-  }
+  // ---------------------------------------------------------------- 顯示設定
 
   private resolveSelection() {
     this.selIds = new Set(this.view.selection.map((k) => this.doc.st.idOfKey(k)).filter((i) => i >= 0));
-    this.selChunkKeys = null;
-  }
-
-  /** 選到的結構佔的磚所在的網格塊，加上貼邊的鄰居（版本號變了就重算）。 */
-  private selKeys(): Set<number> {
-    if (!this.selChunkKeys || this.selChunkVer !== this.doc.version) {
-      this.selChunkKeys = this.planner.selectionKeys(this.doc.st, this.selIds);
-      this.selChunkVer = this.doc.version;
-    }
-    return this.selChunkKeys;
-  }
-
-  /** 整個圖層重建：有內容的網格塊全部排；前端有、這次沒有的拿掉。 */
-  private rebuildAll(layer: LayerId, target: Vec3 | null) {
-    const t = this.table(layer);
-    const list = layer === 'selection' ? (this.selIds.size ? this.planner.selection(this.doc.st, this.selIds) : []) : this.planner.full(t, target);
-    const keep = new Set(list.map(([x, y, z]) => chunkKey(x, y, z)));
-    for (const k of [...this.present[layer], ...this.want[layer].keys()]) if (!keep.has(k)) this.dropChunk(layer, k);
-    this.scheduleChunks(layer, list, layer === 'main' ? PRIORITY.full : PRIORITY.selection);
-  }
-
-  private scheduleChunks(layer: LayerId, chunks: Vec3[], priority: number) {
-    const n = this.planner.n;
-    for (const [cx, cy, cz] of chunks) {
-      const key = chunkKey(cx, cy, cz);
-      this.schedule(layer, key, priority, () => this.prepChunk(layer, n, cx, cy, cz, key));
-    }
-  }
-
-  /** 排一個網格塊（同一個網格塊之前排的工作作廢）。prep 回 null＝這個網格塊是空的。 */
-  private schedule(layer: LayerId, key: number, priority: number, prep: () => { input: import('./jobs').MeshChunkInput; transfer?: Transferable[] } | null) {
-    const seq = ++this.meshSeq;
-    this.want[layer].set(key, seq);
-    let empty = false;
-    this.pool
-      .run(
-        'meshChunk',
-        () => {
-          if (this.want[layer].get(key) !== seq) return null;
-          const p = prep();
-          if (!p) empty = true;
-          return p;
-        },
-        priority,
-        { layer, key, seq },
-      )
-      .then(
-        (m) => {
-          if (this.want[layer].get(key) !== seq) return;
-          if (!m && !empty) return;
-          this.want[layer].delete(key);
-          if (!m || m.quads === 0) this.dropChunk(layer, key);
-          else {
-            this.present[layer].add(key);
-            this.outbox[layer].chunks.push(m);
-            this.queueFlush(layer);
-          }
-        },
-        (e) => console.error('meshChunk', e),
-      );
-  }
-
-  private dropChunk(layer: LayerId, key: number) {
-    this.want[layer].delete(key);
-    // 已經算好、還在待送區的也拿掉：同一個事件裡同時有「新增 key」和「移除 key」時，前端先移除再新增，會留下這一塊
-    const ob = this.outbox[layer];
-    if (ob.chunks.length && ob.chunks.some((m) => m.key === key)) ob.chunks = ob.chunks.filter((m) => m.key !== key);
-    if (this.present[layer].delete(key)) {
-      this.outbox[layer].removed.push(key);
-      this.queueFlush(layer);
-    } else if (!this.want[layer].size) {
-      // 最後一個是空的：也要送一個 final（前端知道這個圖層齊了）
-      this.needFinal[layer] = true;
-      this.queueFlush(layer);
-    }
-  }
-
-  private queueFlush(layer: LayerId) {
-    if (this.outbox[layer].chunks.length >= EVENT_CHUNKS) this.flush(layer);
-    if (this.flushQueued) return;
-    this.flushQueued = true;
-    setTimeout(() => {
-      this.flushQueued = false;
-      for (const l of ['preview', 'main', 'selection'] as LayerId[]) this.flush(l);
-    }, 0);
-  }
-
-  private flush(layer: LayerId) {
-    const o = this.outbox[layer];
-    const final = this.want[layer].size === 0;
-    if (!o.chunks.length && !o.removed.length && !(final && this.needFinal[layer])) return;
-    this.needFinal[layer] = false;
-    this.outbox[layer] = { chunks: [], removed: [] };
-    this.emit({ event: 'meshes', version: this.doc.version, layer, chunks: o.chunks, removed: o.removed, final });
-    if (layer === 'main' && final && this.lingering && !this.preview.session) {
-      this.lingering = false;
-      for (const k of [...this.present.preview, ...this.want.preview.keys()]) this.dropChunk('preview', k);
-    }
-  }
-
-  /** 準備一個網格塊的輸入（輪到它時才做：讀的是最新提交的資料）。 */
-  private prepChunk(layer: LayerId, n: number, cx: number, cy: number, cz: number, key: number) {
-    const t = this.table(layer);
-    if (layer === 'selection' && !this.selIds.size) return null;
-    // 外擴 1 格裡沒有選到的格子：選取圖層一定是空的，不讀格子
-    if (layer === 'selection' && !this.selKeys().has(key)) return null;
-    if (layer !== 'preview' && chunkSkippable(t, n, cx, cy, cz)) {
-      // 自己和鄰居都是同一種整塊：沒有面（selection 層也一樣）
-      return null;
-    }
-    const origin: Vec3 = [cx * n, cy * n, cz * n];
-    const tiles = candidateTiles(t, n, cx, cy, cz);
-    if (layer === 'main' && this.pool.shared) {
-      const table = chunkTableCells(t, n, cx, cy, cz);
-      return { input: { n, key, origin, tiles, table, hidden: this.view.hidden.slice() }, transfer: [tiles.buffer, table.cells.buffer] };
-    }
-    const codes = chunkCodes(layer, { pool: this.doc.pool, table: t, st: this.doc.st }, this.viewSpec(), n, cx, cy, cz);
-    return { input: { n, key, origin, tiles, codes, lines: layer === 'selection' }, transfer: [tiles.buffer, codes.buffer] };
+    this.meshes.invalidateSelection();
   }
 
   private setView(v: ViewRequest) {
@@ -656,18 +485,7 @@ export class Owner {
     this.view = { book: v.book, hidden, selection: v.selection.slice() };
     this.resolveSelection();
     if (!this.publish.voxelsReady) return;
-    if (bookChanged) this.rebuildAll('main', null);
-    else if (mats.length) {
-      if (this.publish.structsReady) this.scheduleChunks('main', this.planner.hiddenChanged(this.table('main'), this.doc.st, mats), PRIORITY.step);
-      else this.rebuildAll('main', null);
-    }
-    const selChanged = before.size !== this.selIds.size || [...before].some((i) => !this.selIds.has(i));
-    if (selChanged) {
-      const chunks = this.planner.selection(this.doc.st, [...before, ...this.selIds]);
-      const keep = new Set(this.selIds.size ? this.planner.selection(this.doc.st, this.selIds).map(([x, y, z]) => chunkKey(x, y, z)) : []);
-      for (const k of [...this.present.selection]) if (!keep.has(k)) this.dropChunk('selection', k);
-      this.scheduleChunks('selection', chunks.filter(([x, y, z]) => keep.has(chunkKey(x, y, z))), PRIORITY.selection);
-    } else if (mats.length && this.selIds.size) this.rebuildAll('selection', null);
+    this.meshes.viewChanged(bookChanged, mats, before);
   }
 
   // ---------------------------------------------------------------- 唯讀查詢
@@ -735,19 +553,9 @@ export class Owner {
       }
       case 'idle':
         // 對照用：等網格都送完
-        while (this.pool.pending() || this.busy || this.flushQueued) await new Promise((r) => setTimeout(r, 1));
+        while (this.pool.pending() || this.busy || this.meshes.flushQueued) await new Promise((r) => setTimeout(r, 1));
         return { version: doc.version };
     }
     throw new Error(`未知的查詢 ${type}`);
   }
 }
-
-const dedupe = (cs: Vec3[]) => {
-  const seen = new Set<number>();
-  return cs.filter(([x, y, z]) => {
-    const k = chunkKey(x, y, z);
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-};

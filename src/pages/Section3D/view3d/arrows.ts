@@ -5,6 +5,7 @@ import type { BBox, Vec3 } from '../model';
 import { faceName } from '../stepWords';
 import { type FaceHandle, type Handle3D, HANDLE_PX, facesCamera, faceHandles, pickHandle } from '../handles3d';
 import type { Kick } from './common';
+import { debugSet } from './debug';
 import type { ViewMode } from './types';
 
 const HANDLE_HOT = 0xfaad14;
@@ -52,17 +53,16 @@ export class Arrows {
     private readonly camera: PerspectiveCamera,
     private readonly io: ArrowsIO,
   ) {
-    scene.add(this.group);
-    if (import.meta.env.DEV)
-      (window as unknown as { __handles?: () => unknown[] }).__handles = () => {
-        const { host } = this.io;
-        const r = host.getBoundingClientRect();
-        return this.items.map(({ h, obj }) => {
-          const v = obj.position.clone().addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), obj.cone.position.y * 0.75);
-          v.project(this.camera);
-          return { ...h, visible: obj.visible, x: ((v.x + 1) / 2) * r.width + r.left, y: ((1 - v.y) / 2) * r.height + r.top };
+  scene.add(this.group);
+  debugSet('__handles', () => {
+      const { host } = this.io;
+      const r = host.getBoundingClientRect();
+      return this.items.map(({ h, obj }) => {
+        const v = obj.position.clone().addScaledVector(new Vector3(h.dir[0], -h.dir[1], h.dir[2]), obj.cone.position.y * 0.75);
+        v.project(this.camera);
+        return { ...h, visible: obj.visible, x: ((v.x + 1) / 2) * r.width + r.left, y: ((1 - v.y) / 2) * r.height + r.top };
         });
-      };
+    });
   }
 
   /** 箭頭的位置、方向、顯示與否（只在換了結構、換了工具或換了模式時重算）。 */

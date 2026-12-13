@@ -4,6 +4,7 @@ import type { MeshesEvent, VoxelClient } from '../../../core/client';
 import type { ChunkMesh } from '../../../core/mesh/greedy';
 import type { Material, Vec3 } from '../model';
 import { INFLATE, type Kick, SEL_RGB } from './common';
+import { debugSet } from './debug';
 import { type Shared, chunkMaterial, paletteTexture } from './chunkMaterial';
 import type { ViewMode } from './types';
 
@@ -139,7 +140,7 @@ export class ChunkLayers {
     if (e.layer === 'selection' && this.selQuads > EDGE_QUADS_MAX) for (const k of [...edges.parts.keys()]) dropEdge(k);
     L.final = e.final;
     if (e.layer === 'main') this.io.setMeshing(!e.final);
-    if (import.meta.env.DEV && e.layer === 'main' && e.final) (window as unknown as { __meshAt?: { t: number } }).__meshAt = { t: performance.now() };
+    if (e.layer === 'main' && e.final) debugSet('__meshAt', { t: performance.now() });
     this.applyShadow();
     this.io.kick();
   };

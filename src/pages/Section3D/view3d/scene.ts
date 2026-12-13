@@ -18,6 +18,7 @@ import {
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { BBox, Dims } from '../model';
 import { type Kick, reducedMotion } from './common';
+import { debugSet } from './debug';
 import type { ViewPreset } from './types';
 
 /**
@@ -92,7 +93,7 @@ export class Stage {
     const { host } = io;
     const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer = renderer;
-    if (import.meta.env.DEV) (window as unknown as { __renderer?: WebGLRenderer }).__renderer = renderer;
+    debugSet('__renderer', renderer);
     // 畫質：靜止上限 prMax（自動降級會往下調）、互動中 1.0
     this.prMax = Math.min(this.prTop, DEGRADE[0]);
     renderer.setPixelRatio(this.prMax);
@@ -114,7 +115,7 @@ export class Stage {
     controls.minPolarAngle = 0.02;
     controls.maxPolarAngle = Math.PI - 0.02;
     this.fitClip();
-    if (import.meta.env.DEV) (window as unknown as { __controls?: OrbitControls }).__controls = controls;
+    debugSet('__controls', controls);
     controls.addEventListener('end', this.scheduleRecenter);
     scene.add(new HemisphereLight(new Color(LIGHT.sky, LIGHT.sky, LIGHT.sky), new Color(LIGHT.ground, LIGHT.ground, LIGHT.ground), Math.PI));
     const key = new DirectionalLight(0xffffff, LIGHT.key * Math.PI);
@@ -169,7 +170,7 @@ export class Stage {
       this.slow = 0;
       this.prMax = Math.min(this.prTop, DEGRADE[this.level]);
       this.applyPr();
-      if (import.meta.env.DEV) (window as unknown as { __quality?: number }).__quality = this.prMax;
+      debugSet('__quality', this.prMax);
     }
     if (this.restoreTimer) clearTimeout(this.restoreTimer);
     this.restoreTimer = setTimeout(() => {

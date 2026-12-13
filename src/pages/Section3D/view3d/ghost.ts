@@ -4,6 +4,7 @@ import type { BBox } from '../model';
 import type { ChunkLayers } from './chunkLayers';
 import { chunkMaterial } from './chunkMaterial';
 import { INFLATE, type Kick, axisOf } from './common';
+import { debugSet } from './debug';
 import type { Ghost } from './types';
 
 /** 示意網格的總數上限（外推每一格一份）。 */
@@ -16,11 +17,10 @@ export class GhostView {
 
   constructor(
     core: Group,
-    voxel: Group,
+    private readonly voxel: Group,
     private readonly chunks: ChunkLayers,
     private readonly io: { kick: Kick; getBBox: () => BBox | null },
   ) {
-    this.voxel = voxel;
     // 示意：選取圖層的著色方式、半透明、不寫深度
     const ghostGroup = new Group();
     ghostGroup.renderOrder = 3;
@@ -33,7 +33,6 @@ export class GhostView {
     ghostMat.depthWrite = false;
     this.material = ghostMat;
   }
-  private readonly voxel: Group;
 
   update(g: Ghost | null) {
     const { chunks, voxel } = this;
@@ -98,7 +97,7 @@ export class GhostView {
         const b = new Box3().setFromObject(o);
         return b.isEmpty() ? null : { min: b.min.toArray(), max: b.max.toArray() };
       };
-      (window as unknown as { __ghost?: unknown }).__ghost = () => ({ ghost: G.group.visible ? box(G.group) : null, n: G.group.children.length, sel: box(chunks.layers.selection.group), clip: sm.clippingPlanes?.length ?? 0, previewHidden: !chunks.layers.preview.group.visible });
+      debugSet('__ghost', () => ({ ghost: G.group.visible ? box(G.group) : null, n: G.group.children.length, sel: box(chunks.layers.selection.group), clip: sm.clippingPlanes?.length ?? 0, previewHidden: !chunks.layers.preview.group.visible }));
     }
   }
 

@@ -95,7 +95,7 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 | `src/pages/Section3D/editor.ts` | `useEditor`：透過 VoxelClient 操作、選取（同材質多選）、推拉／平移／換材質、內縮會不會消失的試算、復原／重做、鍵盤、載入 |
 | `src/pages/Section3D/index.tsx` | 版面（頂端列、左欄、中間 3D）、拖拉預覽 |
 | `src/pages/Section3D/stepWords.ts`、`CtxMenu.tsx` | 一步的白話說明（純函式）、右鍵的換材質選單 |
-| `src/pages/Section3D/views.tsx`、`handles3d.ts` | `View3D`（收 client 的 chunk 網格：main／selection／preview 三層、輪廓線、箭頭、點選走 `client.pick`） |
+| `src/pages/Section3D/view3d/`、`handles3d.ts` | `View3D`（收 client 的 chunk 網格：main／selection／preview 三層、輪廓線、箭頭、點選走 `client.pick`） |
 | `src/pages/Section3D/StructureList.tsx`、`UploadPanel.tsx`、`BusyBar.tsx` | 左欄、上傳（.vti 偵測確認／.npy）、計算中的膠囊（進度與取消） |
 
 ## 大陣列

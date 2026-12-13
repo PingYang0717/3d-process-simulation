@@ -61,7 +61,9 @@ export interface Comp {
 }
 
 /** 推拉一面／整塊平移：push 的 n 可以是負的（內縮）；translate 的 dir 是單位向量、n 是格數。換材質（material）在 W9。 */
-export type PushOp = { kind: 'push' | 'translate'; keys: string[]; dir: Vec3; n: number } | { kind: 'material'; keys: string[]; m: number };
+/** 傳輸用的移動操作名稱（核心內部的 MoveOp.kind 是登記用的字串）。 */
+export type MoveKind = 'push' | 'translate';
+export type PushOp = { kind: MoveKind; keys: string[]; dir: Vec3; n: number } | { kind: 'material'; keys: string[]; m: number };
 
 /** 被擋下來的原因（沒有固定、沒有邊界之後只剩這兩種）：self＝碰到自己；min＝縮到消失。at＝擋住的那一格。 */
 export interface Block {

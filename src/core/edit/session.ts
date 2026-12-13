@@ -1,14 +1,14 @@
 // 預覽工作階段（plan v24 §3.6）：按下箭頭建立一個暫存層並留著；拖到第 n 格只多做差的那幾格，往回拖就 rollback 到那一格。
 // 放開時把暫存層直接提交（不重算）。版本號改變時作廢。
 import type { Doc, PendingCommit, StepResult } from '../doc';
-import { type Block, type Progress, type Vec3 } from '../types';
+import { type Block, type MoveKind, type Progress, type Vec3 } from '../types';
 import { type MoveOp, blockKey, runOp } from './engine';
 import { opOf } from './ops';
 import type { Overlay } from './overlay';
 
 export interface PreviewQuery {
   keys: string[];
-  kind: MoveOp['kind'];
+  kind: MoveKind;
   dir: Vec3;
 }
 
@@ -39,8 +39,9 @@ export class PreviewSession {
 
   constructor(
     private doc: Doc,
-    readonly q: PreviewQuery,
+    readonly q: Omit<PreviewQuery, 'kind'> & { kind: string },
   ) {
+    opOf(q.kind);
     this.version = doc.version;
     const o = doc.overlay(q.keys);
     this.ov = o.ov;
@@ -61,7 +62,7 @@ export class PreviewSession {
     return { kind: this.q.kind, keys: this.q.keys, dir: this.q.dir, n };
   }
 
-  /** 拖到第 n 格（push 的 n 可以是負的＝內縮；translate 只看大小）。 */
+  /** 拖到第 n 格（操作的 signed 為真時 n 可以是負的＝內縮；否則只看大小）。 */
   *to(n: number): Generator<Progress, PreviewState> {
     const sign = opOf(this.q.kind).signed && n < 0 ? -1 : 1;
     const want = Math.abs(n);

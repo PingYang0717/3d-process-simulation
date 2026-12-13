@@ -4,7 +4,7 @@
 import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { blockKey, runOp } from '../edit/engine';
-import { moveOpOf } from '../edit/ops';
+import { moveOpOf, opOf } from '../edit/ops';
 import { probe } from '../edit/probe';
 import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
@@ -125,7 +125,7 @@ export class Owner {
       if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
       return this.stepReply(res, t0);
     },
-    material: (q, id) => this.apply(id, { kind: 'material', ...q }),
+    material: (q, id) => this.apply(id, { kind: 'material', keys: q.keys, m: q.m }),
     previewStart: (q) => this.preview.start(q),
     previewTo: (q, id) => this.preview.to(id, q),
     previewCancel: () => {
@@ -199,9 +199,8 @@ export class Owner {
 
   /** 佇列呼叫的入口：依請求名稱找處理函式。 */
   private run(r: Request, what: string): unknown {
-    const h = this.handlers[r.type] as ((payload: unknown, id: number) => unknown) | undefined;
-    if (!h) throw new Error(`未知的${what} ${r.type}`);
-    return h(r.payload, r.id);
+    if (!Object.hasOwn(this.handlers, r.type)) throw new Error(`未知的${what} ${r.type}`);
+    return (this.handlers[r.type] as (payload: unknown, id: number) => unknown)(r.payload, r.id);
   }
 
   private history(which: 'undo' | 'redo'): StepReply {
@@ -241,7 +240,7 @@ export class Owner {
         r = g.next();
       }
       this.doc.metrics.rulesMs = performance.now() - t0;
-      res = await this.finishCommit(id, this.doc.beginCommit(ov, mop, r.value.done, blockKey(this.doc.st, ov, r.value.stop), ids));
+      res = await this.finishCommit(id, this.doc.beginCommit(ov, mop, r.value.done, blockKey(this.doc.st, ov, r.value.stop), ids), !opOf(mop.kind).keepsShape);
     }
     const early = this.meshes.takeEarly();
     if (res.changed) this.afterStep(res.changes.map((c) => c.brick), early);
@@ -254,9 +253,9 @@ export class Owner {
    * 交易已提交：名牌更新分段做（中途讓出，不檢查取消），最後 finish 一次套用（plan v25 工作包 5.3）。
    * 讓出期間進來的唯讀查詢讀上一個版本；寫入照舊排隊；出錯時 abort 放掉新磚表的槽位。
    */
-  private async finishCommit(id: number, pc: PendingCommit | StepResult): Promise<StepResult> {
+  private async finishCommit(id: number, pc: PendingCommit | StepResult, early = true): Promise<StepResult> {
     if (!isPending(pc)) return pc;
-    this.meshes.beginEarly(pc);
+    if (early) this.meshes.beginEarly(pc);
     try {
       // 交易提交之後先讓出一次（交易本身要幾十 ms）
       await tick();

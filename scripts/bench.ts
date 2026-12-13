@@ -16,7 +16,7 @@ import { candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../
 import { chunkKey, chunkVec, greedyChunk } from '../src/core/mesh/greedy';
 import { MeshPlanner, chunkSizeFor } from '../src/core/mesh/planner';
 import { updateStats } from '../src/core/struct/update';
-import type { Vec3 } from '../src/core/types';
+import type { MoveKind, Vec3 } from '../src/core/types';
 import { BENCH_OPS, DIRS, firstOfMat, loadDoc, volumeOf } from './checks/cases';
 import { commit, drag } from './bench-drag';
 import { probe } from '../src/core/edit/probe';
@@ -104,7 +104,7 @@ function step(doc: Doc) {
     const pq = opOf(doc, b);
     const probeRuns = Array.from({ length: reps }, () => {
       const t = performance.now();
-      probe(doc, { keys: pq.keys, kind: pq.kind, dir: pq.dir });
+      probe(doc, { keys: pq.keys, kind: pq.kind as MoveKind, dir: pq.dir });
       return performance.now() - t;
     });
     const med = (k: string) => median(runs.map((x) => x[k]));

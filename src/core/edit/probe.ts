@@ -1,14 +1,14 @@
 // 試算（plan v24 §3.6）：只回「這一步會帶動誰」與「內縮幾格會消失」，不預先算「最多幾格」。不寫回。
 import type { Doc } from '../doc';
-import { type Vec3, B, BS, axisOf, bkeyVec } from '../types';
+import { type MoveKind, type Vec3, B, BS, axisOf, bkeyVec } from '../types';
 import { Overlay } from './overlay';
 import { posA, rowKey } from './axis';
 import { pushCuts, releaseRows } from './cuts';
-import { type MoveOp, runSync, tagSelection } from './engine';
+import { runSync, tagSelection } from './engine';
 
 export interface ProbeQuery {
   keys: string[];
-  kind: MoveOp['kind'];
+  kind: MoveKind;
   dir?: Vec3;
 }
 

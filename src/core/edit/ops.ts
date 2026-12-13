@@ -29,6 +29,8 @@ export interface OpImpl {
    * 回傳的函式在第 t 格之前被叫；不一致就丟例外。沒有提供時只比最後的結果。
    */
   checkSegment?(ov: Overlay, tag: number, op: MoveOp): (t: number) => void;
+  /** 不改結構的形狀（只換材質）：名牌更新期間不必先拿掉選取圖層的網格塊、也不提早排主圖層。 */
+  keepsShape?: boolean;
   /** 一格都沒改到時回報的 done（沒提供＝照引擎算的）。 */
   doneIfUnchanged?: number;
 }

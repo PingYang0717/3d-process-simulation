@@ -49,7 +49,7 @@ export class Verifier {
     }, flags.structVerifyIdleMs);
   }
 
-  /** 自動修正（原計畫 5.4）：名牌換成從頭重建的、名字沿用；重新發布結構清單、重建選取圖層，再對一次答案。 */
+  /** 自動修正（plan v26 W3）：名牌換成從頭重建的、名字沿用；重新發布結構清單、重建選取圖層，再對一次答案。 */
   private repairStructs(v: number, detail: string) {
     const doc = this.d.doc;
     doc.repairStructs();

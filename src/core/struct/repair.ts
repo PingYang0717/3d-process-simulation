@@ -1,4 +1,4 @@
-// 名牌自動修正（plan v26 W3，原計畫 5.4）：把名牌換成從頭重建的分組，名字照 nameByVotes 沿用。
+// 名牌自動修正（plan v26 W3）：把名牌換成從頭重建的分組，名字照 nameByVotes 沿用。
 // 結果是一個「整份換掉」的 StructPatch（before＝目前全部、after＝重建的全部），st.reapply 套上。
 // 也用在名牌補丁過期的那一步復原／重做：表換了之後從頭重建，換掉的磚逐格投票、其他磚的片段直接對應。
 import { type BrickTable, forEachBrick } from '../store/table';

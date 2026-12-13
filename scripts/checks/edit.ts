@@ -233,7 +233,7 @@ function sameContent(x: Overlay, y: Overlay): string {
 }
 
 /**
- * plan v26 W4：同一串操作在 BATCH 開（同時斷言模式）、關兩種設定下各跑一次，每個操作之後比對暫存層的內容、
+ * plan v26 W4：同一串操作在分段（flags.batch）開（同時斷言模式）、關兩種設定下各跑一次，每個操作之後比對暫存層的內容、
  * 選取標記、外框、done、stop。每步 1–12 格；三個軸、外推、內縮、平移、單選、多選都要出現。
  */
 function batchDouble(name: string, model: Model, seed: number, steps: number) {
@@ -289,7 +289,7 @@ function batchDouble(name: string, model: Model, seed: number, steps: number) {
   if (ok(!bad, `${name}：${bad}`)) pass(`${cells} 格相同、斷言都成立（分段做了 ${segs} 段共 ${bsteps} 格、退回逐格 ${batchStats.fallback - b0.fallback} 次；${seen.size} 種操作；${((performance.now() - t0) / 1000).toFixed(1)} s）`);
 }
 
-/** plan v26 W4：BATCH 開（斷言模式）時預覽拖到 8、拖回 3、再到 6＝直接 6 格；外推、內縮與平移。 */
+/** plan v26 W4：分段（flags.batch）開（斷言模式）時預覽拖到 8、拖回 3、再到 6＝直接 6 格；外推、內縮與平移。 */
 function batchPreview() {
   section('edit：分段 預覽拖到 8、拖回 3、再到 6＝直接 6 格（plan v26 W4）');
   let bad = '';

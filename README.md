@@ -4,13 +4,16 @@
 
 最大原則：沒碰到的體素一個都不變；一步只會改變緊貼那一層的厚度，畫面事先寫出這一步會帶動誰。
 
+**接手先讀 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)**：程式現在怎麼運作（訊息方向、分層、一步編輯的完整流程、不變量與檢查、怎麼擴充、怎麼驗證與量測）。`docs/` 裡其他是歷代計畫，只在追設計來源時看。
+
 ## 開始
 
 ```bash
 npm install
 npm run dev        # http://localhost:5173
 npm run build      # 型別檢查 + 打包
-npm run check      # 全部檢查（約 5 分鐘）；只跑一組：npm run check -- store|threads|edit|struct|mesh|golden
+npm run verify     # 提交前的完整把關：型別檢查 + 風格檢查（含分層規則）+ 打包 + 全部檢查
+npm run check      # 全部檢查（約 5 分鐘）；只跑一組：npm run check -- store|threads|edit|struct|mesh|golden|ui|practice|docs
 npm run bench      # 量測（Node）：npm run bench -- step|yield|mesh|segments|drag|commit|stable；筆電上用量測頁（見「量測」）
 ```
 
@@ -72,19 +75,22 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 
 ## 檔案（新核心，plan v24）
 
+更完整的分層與檔案責任見 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+
 | 檔案 | 內容 |
 | --- | --- |
 | `src/core/store/` | 16³ 磚：`pool`（slab＋refcount）、`table`（BrickTable）、`txn`（copy-on-write 交易）、`build`（由密集陣列建磚） |
-| `src/core/edit/` | 推拉／平移／換材質的引擎（`engine`、`rows`）、試算 `probe`、預覽 `session`／`overlay` |
+| `src/core/edit/` | 推拉／平移／換材質：引擎 `engine`、操作接口 `ops`（一種操作一個檔案，登記在 `builtin`）、規則 `cuts`／`unit`／`batch`、試算 `probe`、預覽 `session`、暫存層 `overlay` |
 | `src/core/struct/` | 兩層結構標記：連通圖 `graph`、局部更新 `update`／`local`、名稱延續 `names` |
 | `src/core/history/` | 情境歷史（最多 50 步或 256 MB）、`diff`（和原始比） |
-| `src/core/mesh/` | chunk greedy mesh（`greedy`、`faces`）、排程 `planner`、點選 `pick`、切面 `slice`（畫面已不用，檢查腳本與指紋還在用）、箭頭 `handles` |
+| `src/core/mesh/` | chunk greedy mesh（`greedy`、`faces`）、排程 `planner`、選取描邊 `outline`、點選 `pick`、切面 `slice`（畫面已不用，檢查腳本與指紋還在用）、箭頭 `handles` |
 | `src/core/io/vti.ts` | `.vti` 讀取（各種編碼、zlib、比例陣列＋FieldData） |
 | `src/core/io/export.ts` | 逐 16 層讀磚寫 `.vti`／`.npy`（不需要整個密集陣列） |
-| `src/core/worker/` | 唯一寫入者 owner Worker（寫入依序、讀取在讓出點插隊）、幫手池（mesh 工作，複製或共用模式）、protocol |
+| `src/core/worker/` | 唯一寫入者 owner Worker（`owner`，拆成 `queue`、`preview`、`publish`、`meshes`、`verifier`、`load`；寫入依序、讀取在讓出點插隊）、幫手池（mesh 工作，複製或共用模式）、訊息型別 `protocol` |
+| `src/core/flags.ts`、`src/core/testHooks.ts` | 核心的開關與測試掛鉤（環境變數只在這兩個檔案讀） |
 | `src/core/client.ts` | 主執行緒的 `VoxelClient`：顯示視窗（模型 ±24 ∪ 內容 ±8）座標換算只在這裡、事件 `state`／`structs`／`meshes`／`summary` |
 | `src/pages/Section3D/voxel.ts` | `voxelClient()` 單例，讀 `?shared`、`?helpers` |
-| `scripts/checks/` | `npm run check`（或只跑 store、threads、edit、struct、mesh、golden 其中一組）：磚與歷史的不變量、四種 Worker 組合逐步相同、取消與插隊查詢、預覽＝直接套用、增量結構＝從頭建、網格、固定案例的指紋（`scripts/golden/`，不准改） |
+| `scripts/checks/` | `npm run check`（或只跑 store、threads、edit、struct、mesh、golden、ui、practice、docs 其中一組）：磚與歷史的不變量、四種 Worker 組合逐步相同、取消與插隊查詢、預覽＝直接套用、增量結構＝從頭建、網格、固定案例的指紋（`scripts/golden/`，不准改） |
 | `scripts/bench.ts`、`bench-drag.ts` | `npm run bench`（step、yield、mesh、segments、drag、commit、stable；`--demo 2`＝複雜範例）：Node 裡的量測，結果在 `bench/results/` |
 | `bench/` | `bench/index.html` 量測頁；結果在 `bench/results/` |
 
@@ -92,15 +98,15 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 
 | 檔案 | 內容 |
 | --- | --- |
-| `src/pages/Section3D/editor.ts` | `useEditor`：透過 VoxelClient 操作、選取（同材質多選）、推拉／平移／換材質、內縮會不會消失的試算、復原／重做、鍵盤、載入 |
-| `src/pages/Section3D/index.tsx` | 版面（頂端列、左欄、中間 3D）、拖拉預覽 |
+| `src/pages/Section3D/editor.ts` | `useEditor`：把下面幾個 hook 接在一起（`useSelection` 選取、`useCommitQueue` 一步的排隊與復原重做、`useEditOps` 動作、`useVanishAsk` 內縮會不會消失、`useModelIO` 載入與匯出、`useEditorKeys` 鍵盤、`useHandleAnchors` 箭頭位置） |
+| `src/pages/Section3D/index.tsx`、`previewDrag.ts` | 版面（頂端列、左欄、中間 3D）；拖拉預覽的狀態機 `PreviewDrag`（不依賴 React，`npm run check -- ui` 測它） |
 | `src/pages/Section3D/stepWords.ts`、`CtxMenu.tsx` | 一步的白話說明（純函式）、右鍵的換材質選單 |
 | `src/pages/Section3D/view3d/`、`handles3d.ts` | `View3D`（收 client 的 chunk 網格：main／selection／preview 三層、輪廓線、箭頭、點選走 `client.pick`） |
 | `src/pages/Section3D/StructureList.tsx`、`UploadPanel.tsx`、`BusyBar.tsx` | 左欄、上傳（.vti 偵測確認／.npy）、計算中的膠囊（進度與取消） |
 
 ## 大陣列
 
-整份資料切成 16³ 的磚，沒改到的磚在原始與目前、各步歷史之間共用（refcount），所以改一步只抄碰到的磚。所有 O(N) 的事都在 Worker：唯一的寫入者 owner Worker 依序做解碼、結構分析、每一步、試算、點選、匯出；網格交給幫手 Worker 池（每個 chunk 一個工作，一步之後只重算碰到的 chunk）。主執行緒只收網格、結構清單和摘要，不持有整個陣列。復原／重做走情境歷史（最多 50 步或 256 MB）。推多格時分段一次算（`edit/rows.ts` 的 `pushK`，開關 `BATCH`）：單選外推、內縮、平移時，第一格照常找出要動的排並記下擴散的每一個判斷，推算這組排還能連續用幾格（每個判斷在之後幾格讀到的格子可以從現在的內容推出來），整段一次寫完；平移＝前面外推加後面內縮，兩邊各自推算段長，另外要每一條線上兩邊讀寫的範圍不重疊（`translateK`），段長取三者最小；結果和逐格完全相同（`npm run check -- edit` 開、關雙跑並開斷言模式逐格比對）。閒置時名牌對答案（`struct/verify.ts`，開關 `STRUCT_VERIFY`：瀏覽器預設開、Node 預設關，`VOXEL_STRUCT_VERIFY=1` 打開）：最後一個寫入完成後連續閒置 2 秒，owner 用從頭重建的分組比對目前的名牌（片段、分組、每個結構的 mat／count／bbox），每個版本最多一次，有寫入或預覽進來就放棄；結果發 `structCheck` 事件（前端不處理，量測頁記進 JSON），不一致時 console.error 印出版本、第一個不同的地方和最近一步的操作。不一致時自動修正（`STRUCT_VERIFY.repair`，`struct/repair.ts`）：名牌換成從頭重建的分組，名字照投票沿用（格數最多的那一塊拿到原本的 key）；復原／重做堆疊裡的名牌補丁標成過期，退到那一步時從頭重建名牌、名字同樣沿用；修正後再發一次 `structCheck`。一步提交之後，主圖層的網格不等名牌：交易一提交就用新磚表排（`owner.ts` 的 `EARLY_MAIN`，Node 用環境變數 `VOXEL_EARLY_MAIN=0` 關掉），名牌在背景算完才回覆；這段期間選取圖層碰到的網格塊先拿掉、改顯示設定的請求延後。幫手池每個幫手最多先交 8 個工作（`pool.ts` 的 `HELPER_DEPTH`），owner 忙著算名牌時幫手不用等派工。拖拉預覽在 owner 裡開一個 session：拖動中只在主執行緒畫示意（不送 previewTo），手停 250 ms 才送一次，格數一變就取消還沒算完的那次（`preview.abortTo`）；放開時直接提交預覽結果；預覽範圍超過 64 個 chunk 時只顯示「範圍太大」，放開才算。畫面卡的時候自動降低像素比（1.5 → 1.25 → 1 → 0.75），閒置 1 秒後恢復。
+整份資料切成 16³ 的磚，沒改到的磚在原始與目前、各步歷史之間共用（refcount），所以改一步只抄碰到的磚。所有 O(N) 的事都在 Worker：唯一的寫入者 owner Worker 依序做解碼、結構分析、每一步、試算、點選、匯出；網格交給幫手 Worker 池（每個 chunk 一個工作，一步之後只重算碰到的 chunk）。主執行緒只收網格、結構清單和摘要，不持有整個陣列。復原／重做走情境歷史（最多 50 步或 256 MB）。推多格時分段一次算（`src/core/edit/batch.ts` 的 `pushK`，開關 `flags.batch`）：單選外推、內縮、平移時，第一格照常找出要動的排並記下擴散的每一個判斷，推算這組排還能連續用幾格（每個判斷在之後幾格讀到的格子可以從現在的內容推出來），整段一次寫完；平移＝前面外推加後面內縮，兩邊各自推算段長，另外要每一條線上兩邊讀寫的範圍不重疊（`translateK`），段長取三者最小；結果和逐格完全相同（`npm run check -- edit` 開、關雙跑並開斷言模式 `flags.batchAssert` 逐格比對）。閒置時名牌對答案（`src/core/struct/verify.ts`，開關 `flags.structVerify`：瀏覽器預設開、Node 預設關，`VOXEL_STRUCT_VERIFY=1` 打開）：最後一個寫入完成後連續閒置 2 秒，owner 用從頭重建的分組比對目前的名牌（片段、分組、每個結構的 mat／count／bbox），每個版本最多一次，有寫入或預覽進來就放棄；結果發 `structCheck` 事件（前端不處理，量測頁記進 JSON），不一致時 console.error 印出版本、第一個不同的地方和最近一步的操作。不一致時自動修正（`src/core/struct/repair.ts`，由 `src/core/worker/verifier.ts` 呼叫）：名牌換成從頭重建的分組，名字照投票沿用（格數最多的那一塊拿到原本的 key）；復原／重做堆疊裡的名牌補丁標成過期，退到那一步時從頭重建名牌、名字同樣沿用；修正後再發一次 `structCheck`。一步提交之後，主圖層的網格不等名牌：交易一提交就用新磚表排（`flags.earlyMain`，Node 用環境變數 `VOXEL_EARLY_MAIN=0` 關掉），名牌在背景算完才回覆；這段期間選取圖層碰到的網格塊先拿掉、改顯示設定的請求延後。幫手池每個幫手最多先交 8 個工作（`flags.helperDepth`），owner 忙著算名牌時幫手不用等派工。拖拉預覽在 owner 裡開一個 session：拖動中只在主執行緒畫示意（不送 previewTo），手停 250 ms 才送一次，格數一變就取消還沒算完的那次（`preview.abortTo`）；放開時直接提交預覽結果；預覽範圍超過 64 個 chunk 時只顯示「範圍太大」，放開才算。畫面卡的時候自動降低像素比（1.5 → 1.25 → 1 → 0.75），閒置 1 秒後恢復。
 
 ## 量測
 

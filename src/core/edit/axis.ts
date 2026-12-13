@@ -1,4 +1,5 @@
-// 推拉一格的規則（plan v24 §3.5；搬自舊核心 volume.ts 的 pushCuts、grow1、shrink1，拿掉固定與模型邊界）。
+// 沿軸走排用的座標小工具（plan v24 §3.5）：一排＝沿軸 a 的一條線，rowKey 編號、各軸的讀寫與磚內位置換算。
+// 推拉規則本身在 cuts.ts、unit.ts、batch.ts（原本搬自舊核心 volume.ts，拿掉固定與模型邊界）。
 // 一排＝沿軸 a 的一條線；u、w＝另外兩軸（x 軸＝(y, z)、y 軸＝(x, z)、z 軸＝(x, y)）。
 // 排的編號 rowKey 依 (w, u) 由小到大，和舊核心的 r = pw × Du + pu 同順序（「一排取最先走到的那一層」和順序有關）。
 import { type Vec3 } from '../types';

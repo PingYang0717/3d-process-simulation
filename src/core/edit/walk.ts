@@ -45,7 +45,7 @@ function cpPush(cp: CpArena, p: number, m: number, t: number) {
 /**
  * 從切口 c 的外一格沿 s 走，直到碰到選取標記 id（回傳那一格）或走出 [e0, e1]（回傳出界的那一格）。
  * air＝走過的最外面那一格空的（NaN＝沒有）；F 有給就記下走過的非空材質。
- * 整塊同材質、沒有標記的磚，或這一排在磚裡整排同材質、沒有標記（工作包 3）：整段跳過，只和前一格比第一格。
+ * 整塊同材質、沒有標記的磚，或這一排在磚裡整排同材質、沒有標記（plan v25 工作包 3 的整排摘要）：整段跳過，只和前一格比第一格。
  * 邊走邊記變化點（寫進 cp；起點與筆數連同 air 寫進 out）。
  */
 export function walk(ov: Overlay, a: number, u: number, w: number, c: number, s: number, id: number, e0: number, e1: number, F: Uint8Array | null, cp: CpArena, out: WalkOut): number {
@@ -107,7 +107,7 @@ export function walk(ov: Overlay, a: number, u: number, w: number, c: number, s:
 }
 
 /**
- * 照變化點寫入（工作包 4.2）。out＝外推：c < p ≤ to 的變化點 p 寫入前一段的材質／標記（和 scripts/ref 的 shiftSeg(out = true) 寫的格子與值相同）；
+ * 照變化點寫入（plan v25 工作包 4.2）。out＝外推：c < p ≤ to 的變化點 p 寫入前一段的材質／標記（和 scripts/ref 的 shiftSeg(out = true) 寫的格子與值相同）；
  * 否則內縮：p − s 寫入 p 這一段的材質／標記（和 shiftSeg(out = false) 相同）。
  */
 export function writeShift(ov: Overlay, cp: CpArena, a: number, u: number, w: number, cp0: number, n: number, to: number, s: number, out: boolean) {

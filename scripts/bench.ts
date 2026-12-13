@@ -1,4 +1,4 @@
-// 量測（plan v25 工作包 1.4、plan v26 W0、plan v27 第 3.3 節）：npm run bench -- step|mesh|yield|segments|drag|stable [scale] [--demo 1|2] [--tag 名稱] [--prefix 版本]
+// 量測（plan v25 工作包 1.4、plan v26 W0、plan v27 第 3.3 節）：npm run bench -- step|mesh|yield|segments|drag|commit|stable [scale] [--demo 1|2] [--tag 名稱] [--prefix 版本]
 // 結果寫入 bench/results/<prefix>-<tag>-<子命令>[-d2]-x<scale>.json（prefix 預設 v27、tag 預設 cur；改前基準用 --tag before）。
 // stable：名牌更新時間穩不穩（plan v27 第 3.3 節）：同一個操作連做 14 次（每次做完復原），以及幾種操作交錯，印出名牌各階段每一次的時間。
 // segments：每個結構往六個方向逐格外推（或 --shrink 內縮）8 格，記下「要動的排」在第幾格換了（W4 的標準答案）。
@@ -335,7 +335,7 @@ function segments(doc: Doc) {
         done++;
       }
       ov.release(0);
-      // plan v26 W4：分段（BATCH）實際切成的段：每一段的起點格數
+      // plan v26 W4：分段（flags.batch）實際切成的段：每一段的起點格數
       const pred: number[] = [];
       if (done === N) {
         const o2 = doc.overlay([c.key]);

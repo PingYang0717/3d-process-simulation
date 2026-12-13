@@ -168,7 +168,7 @@ export function UploadPanel({ ed, onDone }: { ed: Loader; onDone: () => void }) 
             <Button
               onClick={() => {
                 setPending(null);
-                // 原檔沒有留在 Worker（W5），不用丟
+                // 原檔沒有留在 Worker（plan v24 W5：位元組已整個交給幫手），不用丟
               }}
             >
               取消

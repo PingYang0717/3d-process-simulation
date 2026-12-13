@@ -1,4 +1,4 @@
-// 對照腳本（plan v24 §4、v25 工作包 1）：npm run check -- store|threads|edit|struct|mesh|golden|ui|all
+// 對照腳本（plan v24 §4、v25 工作包 1）：npm run check -- store|threads|edit|struct|mesh|golden|ui|practice|docs|all
 import { failed } from './checks/util';
 
 const sub = process.argv[2] ?? 'all';
@@ -11,6 +11,7 @@ const runners: Record<string, () => Promise<{ run: (args: string[]) => Promise<v
   golden: () => import('./checks/golden'),
   ui: () => import('./checks/ui'),
   practice: () => import('./checks/practice'),
+  docs: () => import('./checks/docs'),
 };
 const subs = Object.keys(runners);
 const list = sub === 'all' ? subs : [sub];

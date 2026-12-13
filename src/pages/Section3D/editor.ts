@@ -122,7 +122,7 @@ export function useEditor() {
   const io = useModelIO({ client, message, running: queue.running, probeRef: queue.probeRef, givenMats, setBusy, setMaterials, setNotes, setSel, setHidden: selection.setHidden, setAsk: vanish.setAsk, setMode, setNmPerVoxel, setLast });
 
   const { pushOp, moveOp, faceOp, setMaterial } = useEditOps({ editKeys, compByKey, tool, commit });
-  /** 拖拉中（index 的 usePreviewDrag 設定；目前只給之後的工作包用）。 */
+  /** 拖拉中（index.tsx 的 usePreviewDrag 設定；目前沒有元件讀它，保留給之後用）。 */
   const [dragging, setDragging] = useState(false);
 
   const { undo, redo } = queue;

@@ -1,6 +1,6 @@
 // 用 esbuild 把 TypeScript 腳本（與 Node 版的 Worker 入口）打包後在 Node 裡執行。
-// 用法：node scripts/run.mjs <腳本.ts> [參數 ...]；package.json 的 npm run check（-- store|threads|edit|struct|mesh|golden）與
-// npm run bench（-- step|yield|mesh|segments|drag|stable [scale] [--demo 1|2] [--tag 名稱] [--prefix 版本]）都走這裡。
+// 用法：node scripts/run.mjs <腳本.ts> [參數 ...]；package.json 的 npm run check（-- store|threads|edit|struct|mesh|golden|ui|practice|docs）與
+// npm run bench（-- step|yield|mesh|segments|drag|commit|stable [scale] [--demo 1|2] [--tag 名稱] [--prefix 版本]）都走這裡。
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, existsSync } from 'node:fs';

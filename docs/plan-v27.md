@@ -2,6 +2,10 @@
 
 2026 年 12 月 13 日
 
+修訂紀錄：
+- 第一版：審查後修訂，並寫入決定事項。
+- 第二次審查（同日）：對照 01d73d9 實際試跑後更正 4 處、補強 6 處。更正的是第 3.1、4.6、7.2、7.4、9.2 節；補強的是守則 2 與第 1.2、2.2–2.4、3.2、4.1、5.3、7.2、8.4 節。
+
 ## 0. 摘要與守則
 
 這一輪不加功能。目標有兩個：
@@ -35,7 +39,9 @@
    - 每一項做完，`npm run verify` 都要通過（第 2.1 節），包括 `scripts/golden/` 的指紋。通過了才能進下一項。
    - 指紋不准重新產生。
 2. **重構不能讓熱路徑變慢。**
-   - 每一項做完都跑 `npm run bench -- step 3` 與 `npm run bench -- step 3 --demo 2`。每個操作的**規則時間**各跑 5 次取中位數，不得比改前慢超過 5%。
+   - 每一項做完都跑 `npm run bench -- step 3 --reps 5` 與 `npm run bench -- step 3 --demo 2 --reps 5`。每個操作的**規則時間**取 5 次的中位數，不得比改前慢超過 5%。
+     - `bench step` 預設每個操作只跑 3 次，所以要加 `--reps 5`。
+     - 用 `--tag` 給每一項不同的名稱，結果檔才不會互相蓋掉。
    - **名牌時間**在 R1 之前會在 45 和 430 ms 之間跳（第 1.2 節），5% 的門檻沒有意義。所以名牌時間從 R1 完成之後才比，而且改用 `bench stable` 的中位數比，門檻一樣是 5%。
    - 超過門檻時先重跑一次。兩次都超過，就要找出原因，不能放著。
 3. **畫面行為不變。** R6 只搬程式，不改任何互動。唯一的例外寫在第 8.1 節。
@@ -84,6 +90,24 @@
   - 每一格有四個三元判斷。
   - 這個迴圈又包在一個 602 行、有十幾個內部函式的產生器裡。
 - 實際使用時各種操作交錯，比重複同一個操作更容易落在慢的那一檔。
+
+#### 第二次審查時的複查
+
+機器是 4 核雲端、Node 22.23。操作同樣是 fin 外推 1 連做 14 次，換掉的磚先分群（和 `bench step` 相同），所以階段 1 只剩逐格比對。
+
+- **現象重現。** 階段 1 快的時候 22–25 ms，慢的時候 158–190 ms，另有幾次落在 56–78 ms。
+- **主因是函式太大。** `--trace-opt` 顯示 `updateStructures` 每次重新最佳化要 150–180 ms（同樣在這個檔案裡的 `labelBrick`、`joinFace` 只要 5–9 ms）。
+  - 推論：函式被退回之後，在重新最佳化完成之前，逐格迴圈只能用未最佳化的版本跑。慢的那幾次的階段 1 時間，正好和重新最佳化的時間相當。
+- **退回的理由很雜，不是只有 wrong map。** 這次看到的有：
+  - Insufficient type feedback（generic named access、call）
+  - wrong call target
+  - wrong map
+  - code dependencies
+  - 其中同一個位置（bytecode offset 4487）在第 2–6 次連續被退回。
+- **試驗：** 在暫存的複本裡，只把逐格迴圈原樣搬成一個獨立的小函式（三元判斷都留著，沒有依型別分版本）。
+  - 兩輪各 14 次，階段 1 全部落在 30–38 ms，不再跳動，連第 1 次也是。
+  - 但比改前最快的 22 ms 慢。
+- **結論：** 熱迴圈一定要放在小函式裡，這是讓時間穩定的關鍵；依陣列型別分版本是第二步，用來把時間再壓回 22 ms 附近。第 3.2 節的做法順序依此調整。
 
 ### 1.3 程式的大小與結構
 
@@ -151,7 +175,8 @@
 - 另外還有 7 個也沒有人用：`greedy.meshBytes`、`graph.fragBrick`、`graph.fragLocal`、`graph.structStats`、`table.uniformMat`、`table.emptyTable`、`table.brickData`。
 - 2D 功能拿掉之後：
   - `client.changes`、`client.structAt` 在全專案都沒有呼叫，連檢查腳本也沒有。
-  - `mesh/slice.ts` 與 `client.slice` 只剩 `check threads` 在用。
+  - `client.slice` 只剩 `check threads` 在用。
+  - `mesh/slice.ts` 另外被 `check golden`（指紋）直接呼叫。
 
 #### 量測腳本與文件
 
@@ -176,13 +201,32 @@
   - types 加 `node`。
 - `devDependencies` 加 `@types/node`。
 - `typecheck` 改成兩份設定都跑：`tsc -b && tsc -p tsconfig.scripts.json`。
+- `tsconfig.scripts.json` 要保留 DOM 的 lib 與 `vite/client` 的型別，因為測試腳本會帶進 `src/core/` 的檔案。試跑時 DOM 與 Node 的型別並存沒有衝突。
 - 第一次跑出來的型別錯誤要修掉，不准用 `any` 或 `@ts-ignore` 蓋過。真的需要時用 `@ts-expect-error`，並寫原因。
+  - 第二次審查時試跑，只有 4 個錯誤，都在 `scripts/checks/`：
+    - `struct.ts:12`：引入了沒用到的 `matName`。
+    - `threads.ts:115`：`CFGS.map(start)` 把陣列索引當成第二個參數 `env` 傳進去。
+    - `threads.ts:403`、`404`：沒有先排除換材質，就讀 `PushOp` 的 `dir` 與 `n`。
 - `tsconfig.json` 裡「專案沒有裝 @types/node」的註解跟著更新。
 
 ### 2.3 風格檢查
 
 - 加 ESLint（flat config），用 typescript-eslint 的 recommended 與 eslint-plugin-react-hooks。
-- `package.json` 加 `"lint": "eslint src scripts bench"`。
+  - react-hooks 的規則只套用在 `src/pages/` 與 `src/ui/`。套用到 `src/core/` 會誤判：`rows.ts` 的 `useBuf` 名稱以 use 開頭，會被當成 React hook，報 24 個錯誤。
+- `package.json` 加 `"lint": "eslint src scripts bench --max-warnings 0"`。警告也算失敗，才不會累積。
+- **第一次跑的錯誤怎麼處理。** 第二次審查時試跑（兩組 recommended 規則套用到全部檔案），共 52 個錯誤、3 個警告：
+
+  | 規則 | 數量 | 位置 | 處理 |
+  |---|---|---|---|
+  | `react-hooks/rules-of-hooks` | 24 | `core/edit/rows.ts` | 誤判。照上一條把規則限定在 `src/pages/` 與 `src/ui/` |
+  | `@typescript-eslint/no-unused-expressions` | 15 | `core/demo.ts` 6、`core/struct/local.ts` 6、`core/history/diff.ts` 2、`scripts/checks/store.ts` 1 | 在設定裡關掉這條規則，並寫原因。它報的是逗號運算式這類寫法，其中包括 `labelBrick` 的熱迴圈；不為了過檢查改核心的寫法 |
+  | 沒有作用的 `eslint-disable` 註解 | 5 | `views.tsx` 3、`editor.ts` 1、`index.tsx` 1 | 刪掉（就是下一條要逐一確認的那 11 處的一部分） |
+  | `@typescript-eslint/no-unused-vars` | 4 | `scripts/checks/` | 刪掉沒用到的變數 |
+  | `prefer-const` | 3 | `core/struct/update.ts` 2、`scripts/ref/unitFaces.ts` 1 | 把 `let` 改成 `const`，不改行為 |
+  | `@typescript-eslint/no-this-alias` | 1 | `core/doc.ts` | 產生器裡需要 `const doc = this`。加單行的 `eslint-disable` 並寫原因 |
+  | `react-hooks/exhaustive-deps`（警告） | 3 | `index.tsx` 2、`editor.ts` 1 | 不改依賴陣列（改了會改變行為，違反守則 3）。加單行的 `eslint-disable` 並寫原因 |
+
+  - 實際設定和試跑不同時，數量會有出入。原則不變：在 `src/core/` 只做不改行為的修正；其餘用設定或單行註解處理，並寫原因。
 - 現有的 11 處 `eslint-disable` 註解逐一確認：
   - 規則確實會報、也有理由的，就留著並補上原因。
   - 不會報的就刪掉。
@@ -194,7 +238,12 @@
 
 ### 2.4 計時類的檢查
 
-- `check threads` 裡用牆上時間當門檻的斷言（例如「進行中的查詢最慢 100 ms 以內」「pick 100 ms 內回覆」）改成兩種模式：
+- `check threads` 裡用牆上時間當門檻的斷言共有三處：
+  - 第 306 行：驗證中的 pick 要在 100 ms 內回覆。
+  - 第 468 行：進行中的查詢最慢 100 ms 以內（第 471 行的通過訊息用了同一個條件）。
+  - 第 511 行：預覽取消要在 400 ms 內回覆。
+- 第 306 與 511 行把時間和正確性寫在同一個判斷裡，要先拆成兩個判斷，時間的那一個才能單獨放寬。
+- 時間的斷言改成兩種模式：
   - 預設只印出數字，並標記超過門檻的項目，不算失敗。
   - 環境變數 `CHECK_TIMING=strict` 時才算失敗。
 - 內容正確性的斷言（讀到的是上一個版本、寫入不插隊）維持一定要過。
@@ -213,7 +262,7 @@
 
 ### 2.6 驗收
 
-- `npm run verify` 在未修改的核心上通過。
+- `npm run verify` 通過。這一項對 `src/core/` 的修改只有第 2.3 節表格列的那幾處，演算法與熱迴圈的寫法都沒有動。
 - 故意在 `scripts/checks/edit.ts` 寫一個型別錯誤，`npm run typecheck` 會失敗。確認後改回。
 - 故意讓 `src/core/store/pool.ts` import `../edit/rows`，`npm run lint` 會失敗。確認後改回。
 
@@ -252,18 +301,31 @@
   - 建立 ctx。
   - 依序 `yield*` 各階段。
   - 維持現在的讓出點與 `updateStats.phases` 計時。
-  - 保留 `owner.ts` 測試掛鉤 `failStructsAt` 依賴的階段名稱。
+  - 測試掛鉤 `failStructsAt` 數的是名牌更新**讓出了幾次**（`owner.ts` 的 `finishCommit`），不是階段名稱。`check threads` 把它設成 3：第 3 次讓出時丟例外。
+    - R1 之後名牌更新變快，讓出的次數可能變少。做完要確認「中途出錯」那個案例仍然會丟出例外。
+    - 讓出不到 3 次時，改測試用的操作或次數；不要為了湊次數去改核心的讓出點。
 - 任何一個函式超過 120 行就再拆。
 
 ### 3.2 熱迴圈
 
-- 階段 1 的逐格迴圈抽成獨立的一般函式：不是產生器，也不是閉包，參數只有數字與型別固定的陣列。
-- 依輸入的種類分成各自的函式，迴圈裡不再出現「陣列可能是 null」的三元判斷：
+這一節先做，而且在第 3.1 節的拆檔之前做，分成兩步、各自一個 commit。這樣每一步的效果都量得出來。
+
+**第一步：原樣搬出去。**
+- 階段 1 的逐格迴圈抽成獨立的一般函式：不是產生器，也不是閉包，參數只有數字與陣列。
+- 迴圈的內容原樣搬，三元判斷先留著。
+- 搬完就跑 `bench stable`。依第 1.2 節的試驗，預期階段 1 不再跳動，但比改前最快的那一檔慢一些。
+
+**第二步：依量測決定要不要分版本。**
+- 第一步的結果已經符合第 3.4 節的門檻，就不必再分。
+- 不符合時，依輸入的種類分成各自的函式，迴圈裡不再出現「陣列可能是 null」的三元判斷：
   - **主要路徑，要最快：** 新舊都是一般磚，磚內名牌都是 `Uint8Array`。
   - **一邊是整塊同材質**（沒有資料陣列、也沒有磚內名牌）：每一邊各一個函式。
   - **兩邊都是整塊同材質：** 現在已經是直接填值，維持不變。
   - **任一邊的磚內名牌是 `Uint16Array`：** 一個通用函式，可以慢。
-- 階段 4 的貼面比對（`joinFace`）與階段 6 的成對計數，照同樣的原則檢查一次：熱迴圈裡的陣列型別要固定。
+- 判斷種類時，「有沒有資料陣列」和「有沒有磚內名牌」要各自判斷，不要假設兩者一定同時成立。
+
+**其他階段。**
+- 階段 4 的貼面比對（`graph.ts` 的 `joinFace`，已經是獨立函式）與階段 6 的成對計數，照同樣的原則檢查一次：熱迴圈要在小函式裡，陣列型別盡量固定。
 - `SlotLabels`、`Frag`、階段 1 的每磚資訊這幾種物件，各自只由一個建立函式產生，欄位順序固定。
   - 目前 `labelBrick`、`uniformLabels`、幫手回傳後的 `unpackLabels` 是各自用物件字面值建立的。
 - 模組層級可換大小的緩衝（`pairCnt`、`pairFirst`、`tgtCnt`、`tgtFirst`）有兩種做法，任選一種：
@@ -291,6 +353,7 @@
 - `bench stable`（去掉前 3 次）：
   - fin 外推 1 與 fin 平移 1 的階段 1，最大值不超過最小值的 1.5 倍。
   - 中位數不高於改前量到的最小值的 1.3 倍。
+    - 參考：第 1.2 節的試驗裡，改前最小值是 22 ms，門檻約 29 ms；只做第 3.2 節第一步是 30–38 ms，差一點。
   - 交錯序列裡，同一種操作的階段 1 也要符合 1.5 倍。
 - `node --trace-deopt`：第 4 次重複之後，第 3.2 節主要路徑的熱迴圈函式不再出現退回事件。
   - 其他名牌相關函式的退回事件，列出來回報即可。
@@ -308,6 +371,9 @@
   - `walkRow`、`grow1Rows`、`shrink1Rows` 裡為它留的分支
   - `Overlay.rowCache` 欄位
 - `walkRow` 刪完分支後如果只剩直接呼叫 `walk`，就一併拿掉。
+- `grow1Rows` 的寫入計畫是每 5 個數字一筆（排、最外面的空格、變化點起點、筆數、走到的位置），最後一個只給排快取用。
+  - 刪掉之後變成每 4 個一筆。
+  - 讓出檢查原本是 `(p % 1280) === 1275`，要跟著改成 `(p % 1024) === 1020`。兩者都是每 256 排檢查一次，讓出點不變。
 - `engine.ts:80` 的 `BATCH.on && !ROW_CACHE.on` 改成只看 `BATCH.on`，上面那行註解也刪掉。
 - `check edit` 裡排快取的雙跑與斷言案例刪掉；`BATCH` 的雙跑保留。
 - 理由：plan v25 做完後實測沒有變快，預設一直是關的；plan v26 的分段已經取代它的用途。要找回來時，git 歷史裡有。
@@ -360,7 +426,7 @@
 
 - `Progress` 型別從 `edit/engine.ts` 搬到 `core/types.ts`。`struct/update` 與 `doc.ts` 改從那裡引用。
 - `Overlay` 給 mesh 用的只是一個讀格子的介面：
-  - 在 `core/types.ts`（或 `store/`）定義一個小介面，只放 mesh 實際用到的成員，例如 `get`、`tag`、`ref`、`bounds`。
+  - 在 `core/types.ts`（或 `store/`）定義一個小介面，只放 mesh 實際用到的成員。目前只有三個：`pool`、`base`、`data`（`faces.ts` 的 `overlayBox` 與 `candidateTiles`）。
   - `mesh/faces.ts`、`mesh/slice.ts` 改引用這個介面，不再 import `edit/overlay`。
 - 修完後，在 ESLint 補上兩條規則：
   - `src/core/struct/` 不得 import `edit/`。
@@ -408,7 +474,8 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
   - 底層用 `Int32Array`，不夠時加倍。
   - 提供 `push(r, nr, L, ok)`、`count`，以及 `r(i)`、`nr(i)`、`L(i)`、`ok(i)`。
   - 讀取的地方不再出現 `rec[j + 1]` 這種位移。
-- 寫入計畫（現在的 `plan: number[]`，每 3 個一筆）同樣處理，例如 `RowPlan`：提供 `push(row, cp0, n)`、`row(i)`、`cp0(i)`、`n(i)`。
+- 分段規則的寫入計畫（`planRows`、`writeRows` 的 `plan: number[]`，每 3 個一筆）同樣處理，例如 `RowPlan`：提供 `push(row, cp0, n)`、`row(i)`、`cp0(i)`、`n(i)`。
+- 逐格規則 `grow1Rows` 的寫入計畫（R2 之後每 4 個一筆，見第 4.1 節）也同樣處理：多一個欄位 `air`（最外面的空格），可以和 `RowPlan` 共用同一個類別，或另外一個。
 - 讓出檢查原本是 `(p % 768) === 765` 這類寫法，改成以筆數為單位的 `(i & 255) === 255`。
 - 存取函式要夠簡單，讓引擎能內嵌；守則 2 的量測要過。
 
@@ -431,7 +498,7 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
 |---|---|---|
 | `queue.ts` | 收訊息、寫入排隊、唯讀查詢插隊、取消、讓出點 | `writes`、`busy`、`current`、`cancelled`、`deferred` |
 | `meshes.ts` | 網格的排程與送出：哪些網格塊要做、準備輸入、送出與移除、提早畫主圖層 | `planner`、`want`、`present`、`outbox`、`needFinal`、`meshSeq`、`flushQueued`、`early`、`lingering`、`selChunkKeys`、`selChunkVer` |
-| `publish.ts` | state、structs、summary 事件與顯示視窗 | `published`、`viewBox`、`voxelsReady`、`structsReady` |
+| `publish.ts` | state、structs、summary 事件與顯示視窗 | `published`、`viewBox`、`voxelsReady`、`structsReady`、`summarySeq` |
 | `verifier.ts` | 閒置時名牌對答案與修正 | `idleTimer`、`verifiedVersion`、`verifying`、`lastOp` |
 | `preview.ts` | 預覽工作階段的開始、算到第 n 格、結束 | `session`、`previewSeq`、`pvOp` |
 | `owner.ts` | 建立上面各部分；把請求對應到處理函式；載入、套用、復原等寫入流程 | `doc`、`pool`、`names`、`dims`、`view`、`selIds`、`file` |
@@ -440,7 +507,7 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
   - 例如 `meshes.ts` 需要「目前要讀哪一張磚表」和「目前的顯示設定」，就在建構時收兩個取值函式。
 - `write` 與 `query` 裡的字串 switch，在 R5 才改成處理函式對照表；這一項先原樣搬。
 - 載入（現在的 `load`，89 行）抽成 `load.ts` 裡的一個函式。
-- R7 第 9.2 節在網格派工加的時間上限，跟著準備輸入的程式一起搬到 `meshes.ts`。
+- R7 第 9.2 節的時間上限加在 `pool.ts` 的 `WorkerPool.pump()`，不在 `owner.ts`，所以這一項不會搬到它。
 
 ### 6.2 做法上的限制
 
@@ -486,7 +553,13 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
   | `unit(ov, tag, op)` | 必要 | 做一格（產生器），回傳被擋住的原因或 null |
   | `segment?(ov, tag, op, kMax)` | 可選 | 一次做好幾格，回傳做了幾格；0 代表這一格要逐格做 |
   | `moveHint?(op, done)` | 可選 | 給名牌更新的位移提示（現在只有平移有） |
+  | `signed?` | 可選 | 格數的正負有沒有意義。外推與內縮有（負的是內縮）；平移沒有。`session.ts` 第 65 行現在用 `kind === 'push'` 判斷這件事 |
+  | `checkSegment?(…)` | 可選 | 斷言模式下，逐格重做時每一格要另外比對什麼。外推與內縮要比「排與 F 和第一格相同」；平移不比，只比最後的結果 |
 
+- `MoveOp` 型別從 `engine.ts` 搬到 `ops.ts`。
+  - `kind` 改成登記時用的名稱（字串），不再是寫死的 `'push' | 'translate'`。否則第 7.3 節的練習操作沒辦法只加一個檔案。
+  - `engine.ts` 重新匯出 `MoveOp`，外部的 import 不必改。
+- `engine.ts` 的 `assertSegment` 現在也依 `op.kind` 分支。改成呼叫上表的 `checkSegment`；沒有提供時只比最後的結果。
 - 現有的兩種移動操作，各寫成一個實作並登記：
   - `push`：外推與內縮。
   - `translate`：平移。
@@ -500,9 +573,17 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
 
   `engine.ts` 裡不再出現 `op.kind === 'translate'`。
 - **換材質也納入接口。**
-  - 現況：`Doc.material` 是一段獨立的同步程式。
+  - 現況：`Doc.material` 是一段獨立的同步程式，直接寫進交易，不經過暫存層。
+  - 換材質現在有兩個入口，兩個都要改成走同一條路：
+    - `material` 請求（`client.material` 用的）。
+    - `apply` 請求裡 `op.kind === 'material'` 的分支。
+  - 實測（第二次審查，4 核，×3 的 Poly 換材質，換 1,176 塊磚）：合計 200–360 ms，其中名牌 90–220 ms，找格子、寫入與交易 114–143 ms。
+    - 名牌那一段本來就能讓出：`owner.ts` 的 `finishCommit` 收的就是進行中的提交。
+    - 所以只處理名牌不夠，寫入那一段也要能讓出，才到得了 50 ms 的門檻。
   - 改成：一種只有一格的操作，走和推拉相同的「規則 → 提交 → 名牌」流程，所以自然可以讓出（R7 第 9.1 節就在這裡完成）。
   - 寫入的格子、歷史裡的紀錄、回覆內容，都要和現在相同。
+    - 風險：改走暫存層之後，「換掉的磚」的先後順序可能和現在不同，進而影響名牌更新處理的順序與新結構的編號。指紋會抓到這種差異。
+    - **退路：** 指紋對不上、又無法在不改核心其他部分的前提下修正時，換材質不納入接口。改成保留現在的寫入方式，只把「逐磚找格子並寫入」的迴圈做成可以讓出的產生器，再接上 `finishCommit`。這種做法也要通過第 7.4 節換材質的驗收。採用退路時要回報。
   - 換材質因此會開始送出進度訊息，這是守則 4 唯一允許的傳輸差異。
   - `client.material` 要能收 `onProgress`（可以不傳）；畫面要能正確顯示換材質時的進度或忙碌狀態，不能出錯。
 - 預覽工作階段（`session.ts`）與擁有者不再關心操作種類，只把 op 交給引擎。
@@ -517,7 +598,9 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
 
 - `npm run verify` 通過；指紋、BATCH 雙跑、預覽案例全部相同。
 - `src/core/worker/owner.ts` 裡搜尋 `as unknown as`，沒有結果。
-- `engine.ts`、`session.ts`、`owner.ts` 裡搜尋 `'translate'`，沒有結果。
+- `engine.ts`、`session.ts`、`owner.ts` 裡搜尋 `'translate'` 與 `kind ===`，沒有結果。
+  - 現在這三個檔案裡的型別宣告（`MoveOp`、預覽的參數型別）也有 `'translate'`，要改成引用 `ops.ts` 的型別。
+  - 換材質採用第 7.2 節的退路時，`owner.ts` 裡判斷換材質的那一處可以留著，並在回報裡指出。
 - 故意把 `client.ts` 裡某個呼叫的 payload 欄位名寫錯，`npm run typecheck` 會失敗。確認後改回。
 - 第 7.3 節的練習操作，只新增一個檔案就能跑。
 - 換材質：
@@ -587,6 +670,9 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
 - `npm run verify` 通過，包括新的 `check ui`。
 - `views.tsx` 刪除，或只剩重新匯出。
 - `pages/Section3D/` 裡沒有超過 400 行的檔案，也沒有超過 150 行的函式。
+  - 例外有兩個，這一輪不拆，維持原樣：`index.tsx` 的頁面元件 `Section3DPage`（331 行）與 `UploadPanel.tsx` 的 `UploadPanel`（216 行）。它們大部分是畫面的排版，拆它們會擴大這一項的範圍。
+  - `index.tsx` 抽走 `usePreviewDrag` 之後約 420 行，可以略超過 400 行，照實回報。
+  - `View3D.tsx` 的指標事件處理如果超過 150 行，就另外抽成 `view3d/pointer.ts`。
 - 交給人的手動確認清單（寫進 commit 訊息）：
   - 載入範例與上傳檔案
   - 點選、多選、連點選到後面的結構
@@ -605,14 +691,16 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
 
 已經併入 R5 的第 7.2 節：換材質改成一種操作，走同一條可讓出的流程。
 
-這裡只列現況：×3 的 Poly 換材質要 200–410 ms，這段時間擁有者不回應查詢。
+這裡只列現況：×3 的 Poly 換材質要 200–410 ms，這段時間擁有者不回應查詢。時間的組成見第 7.2 節的實測。
 
 ### 9.2 計算途中的查詢延遲
 
 #### 原因
 
 - plan v26 為了讓主圖層提早送達，讓每個幫手一次最多先領 8 個工作（`HELPER_DEPTH`，在 `pool.ts:86`；派工時在 `pool.ts:122` 檢查）。
-- 副作用是擁有者會一口氣準備很多個網格塊的輸入（在 `owner.ts` 的網格排程裡），這段時間查詢進不來。
+- 副作用是擁有者會一口氣準備很多個網格塊的輸入，這段時間查詢進不來。
+  - 連續準備輸入的迴圈是 `pool.ts` 的 `WorkerPool.pump()`：只要還有幫手沒領滿，就一直呼叫下一個工作的 `prep()`。
+  - `owner.ts` 的 `scheduleChunks` 只是把每個網格塊各排一個工作，準備輸入的函式是它傳進去的。
 
 在 2 核機器上，量 `check threads` 的「fin 平移 1 進行中每 20 ms 送一次 pick 與 slice」：
 
@@ -625,10 +713,12 @@ R2 之後，`rows.ts` 約剩 800 行，仍然混著四種東西。這一項把�
 
 #### 做法
 
-1. **先治本：** 在 `owner.ts` 準備網格塊輸入、交給 pool 的那個迴圈加時間上限。
-   - 同一輪裡，準備輸入累計超過 8 ms 就停，剩下的工作排到下一輪事件迴圈再派。
+1. **先治本：** 在 `pool.ts` 的 `WorkerPool.pump()` 加時間上限。
+   - 同一輪事件迴圈裡，`prep()` 累計超過 8 ms 就停，剩下的工作排到下一輪再派。
+   - `pump()` 會從兩個地方被呼叫（排入新工作時、幫手回覆時），累計時間要跨這些呼叫一起算，到下一輪才歸零。
    - 先領的數量上限維持不變。
-   - R4 時，這段跟著搬到 `meshes.ts`。
+   - 這個上限對所有種類的工作都有效，不只網格。
+   - 同一條執行緒的 `InlinePool` 本來就是一次做一個、每個之間讓出，不必改。
 2. **再量：** 在幫手數 1、2、4，先領數量 1、2、4、8 的各種組合下，跑 `bench commit` 與 `check threads`，記錄「主圖層送齊的時間」與「查詢最慢的回覆時間」。
 3. **定預設：**
    - 選同時符合兩個條件的最小先領數量：查詢最慢 50 ms 以下，而且主圖層送齊的時間不比最快的組合慢超過 10%。

@@ -9,16 +9,23 @@ import { BS } from '../../types';
  * scan8（主要路徑：兩邊都是一般磚、磚內名牌都是 Uint8Array）、scanOldUniform／scanNewUniform（一邊是整塊同材質，值是 om／nm）、
  * scanAny（其他：磚內名牌是 Uint16Array 等；可以慢）。
  */
-export function scanPairs(oloc: Uint8Array | Uint16Array | null, nloc: Uint8Array | Uint16Array | null, od: Uint8Array | null, nd: Uint8Array | null, oU: number, nU: number, om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+export function scanPairs(oloc: Loc, nloc: Loc, od: Data, nd: Data, oU: number, nU: number, om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
   const o8 = oloc instanceof Uint8Array;
   const n8 = nloc instanceof Uint8Array;
-  if (o8 && n8 && od && nd) return scan8(oloc, nloc, od, nd, nN, cnt, fst, out);
-  if (!oloc && !od && n8 && nd) return scanOldUniform(nloc, nd, oU, om, nN, cnt, fst, out);
-  if (!nloc && !nd && o8 && od) return scanNewUniform(oloc, od, nU, nm, nN, cnt, fst, out);
-  return scanAny(oloc, nloc, od, nd, oU, nU, om, nm, nN, cnt, fst, out);
+  const kind = o8 && n8 && od && nd ? 0 : !oloc && !od && n8 && nd ? 1 : !nloc && !nd && o8 && od ? 2 : 3;
+  // 經由陣列呼叫：呼叫點有多個目標，引擎不會把迴圈函式內嵌進呼叫者（內嵌之後階段 1 慢 10–20%，--no-turbo-inlining 可以驗證）。
+  return LOOPS[kind](oloc, nloc, od, nd, oU, nU, om, nm, nN, cnt, fst, out);
 }
 
-function scan8(oloc: Uint8Array, nloc: Uint8Array, od: Uint8Array, nd: Uint8Array, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+type Loc = Uint8Array | Uint16Array | null;
+type Data = Uint8Array | null;
+type Loop = (oloc: Loc, nloc: Loc, od: Data, nd: Data, oU: number, nU: number, om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array) => number;
+
+function scan8(oloc8: Loc, nloc8: Loc, od8: Data, nd8: Data, _oU: number, _nU: number, _om: number, _nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+  const oloc = oloc8 as Uint8Array;
+  const nloc = nloc8 as Uint8Array;
+  const od = od8 as Uint8Array;
+  const nd = nd8 as Uint8Array;
   let lx0 = 16;
   let ly0 = 16;
   let lz0 = 16;
@@ -45,7 +52,9 @@ function scan8(oloc: Uint8Array, nloc: Uint8Array, od: Uint8Array, nd: Uint8Arra
   return setBox(out, changedCells, lx0, ly0, lz0, lx1, ly1, lz1);
 }
 
-function scanOldUniform(nloc: Uint8Array, nd: Uint8Array, oU: number, om: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+function scanOldUniform(_oloc: Loc, nloc8: Loc, _od: Data, nd8: Data, oU: number, _nU: number, om: number, _nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+  const nloc = nloc8 as Uint8Array;
+  const nd = nd8 as Uint8Array;
   let lx0 = 16;
   let ly0 = 16;
   let lz0 = 16;
@@ -73,7 +82,9 @@ function scanOldUniform(nloc: Uint8Array, nd: Uint8Array, oU: number, om: number
   return setBox(out, changedCells, lx0, ly0, lz0, lx1, ly1, lz1);
 }
 
-function scanNewUniform(oloc: Uint8Array, od: Uint8Array, nU: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+function scanNewUniform(oloc8: Loc, _nloc: Loc, od8: Data, _nd: Data, _oU: number, nU: number, _om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+  const oloc = oloc8 as Uint8Array;
+  const od = od8 as Uint8Array;
   let lx0 = 16;
   let ly0 = 16;
   let lz0 = 16;
@@ -101,7 +112,7 @@ function scanNewUniform(oloc: Uint8Array, od: Uint8Array, nU: number, nm: number
   return setBox(out, changedCells, lx0, ly0, lz0, lx1, ly1, lz1);
 }
 
-function scanAny(oloc: Uint8Array | Uint16Array | null, nloc: Uint8Array | Uint16Array | null, od: Uint8Array | null, nd: Uint8Array | null, oU: number, nU: number, om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+function scanAny(oloc: Loc, nloc: Loc, od: Data, nd: Data, oU: number, nU: number, om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
   let lx0 = 16;
   let ly0 = 16;
   let lz0 = 16;
@@ -137,3 +148,5 @@ function setBox(out: Int32Array, changedCells: number, lx0: number, ly0: number,
   out[5] = lz1;
   return changedCells;
 }
+
+const LOOPS: Loop[] = [scan8, scanOldUniform, scanNewUniform, scanAny];

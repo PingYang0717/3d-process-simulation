@@ -104,6 +104,6 @@ Esc 取消選取（拖到一半＝取消這次拖拉）、Ctrl+Z 復原、Ctrl+Y
 
 ## 量測
 
-- 名牌更新的穩定度：`npm run bench -- stable`（plan v27）。同一個操作（fin 外推 1、fin 平移 1、Poly 外推 1）連做 14 次、每次做完復原，以及幾種操作交錯各做 5 輪，印出名牌各階段每一次的時間，去掉前 3 次後的階段 1 最大值不該超過最小值的 1.5 倍。看退回事件：先跑一次 `npm run bench -- stable` 讓 `node_modules/.cache/run/bench.js` 打包好，再 `RUN_DIR=node_modules/.cache/run node --trace-deopt node_modules/.cache/run/bench.js stable | grep -E 'updateStructures|scanPairs|labelBrick|joinFace'`，過濾名牌相關的函式名稱。
+- 名牌更新的穩定度：`npm run bench -- stable`（plan v27）。同一個操作（fin 外推 1、fin 平移 1、Poly 外推 1）連做 14 次、每次做完復原，以及幾種操作交錯各做 5 輪，印出名牌各階段每一次的時間，去掉前 3 次後的階段 1 最大值不該超過最小值的 1.5 倍。看退回事件：先跑一次 `npm run bench -- stable` 讓 `node_modules/.cache/run/bench.js` 打包好，再 `RUN_DIR=node_modules/.cache/run node --trace-deopt node_modules/.cache/run/bench.js stable | grep -E 'updateStructures|scan8|scanOldUniform|scanNewUniform|scanAny|scanChanged|countTargets|labelBrick|joinFace'`，過濾名牌相關的函式名稱。
 - 容器（Node）：`npm run bench`；plan v25 的改前／改後在 `bench/results/v25-final.md`（不是目標筆電）。
 - 筆電：`npm run build && npm run preview`，打開 `/bench/`，按「全部跑一次」：載入、五個量測操作加 fin 平移 8，每個操作記回覆時間、最後一個主圖層網格送達的時間、long task 與記憶體；結果以 JSON 顯示在頁面上，可以下載。

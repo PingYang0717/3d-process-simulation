@@ -86,7 +86,7 @@ function sameMeshes(a: Probe, b: Probe): string | null {
 }
 
 /** 隨機的一步（從結構清單挑；四種組合的清單相同，所以挑到的也相同）。 */
-function randomOp(r: ReturnType<typeof rng>, comps: Comp[]): PushOp {
+function randomOp(r: ReturnType<typeof rng>, comps: Comp[]): Extract<PushOp, { dir: Vec3 }> {
   const big = comps.filter((c) => c.count > 50);
   const pick = () => r.pick(big.length ? big : comps).key;
   const kind = r.next() < 0.25 ? 'translate' : 'push';
@@ -146,7 +146,6 @@ export async function run(args: string[]) {
   for (let s = 1; s <= steps && bad < 5; s++) {
     const comps = d0[0].comps;
     const op = randomOp(r, comps);
-    if (op.kind === 'material') continue;
     // 偶爾換選取、隱藏材質（選取層、main 層的部分重建）
     if (s % 9 === 0) {
       selection = [r.pick(comps).key];
@@ -158,7 +157,7 @@ export async function run(args: string[]) {
       previews++;
       await Promise.all(
         ps.map(async (p) => {
-          await p.c.preview.start({ keys: op.keys, kind: op.kind as 'push' | 'translate', dir: op.dir });
+          await p.c.preview.start({ keys: op.keys, kind: op.kind, dir: op.dir });
           const n = op.kind === 'push' ? op.n : op.n;
           const sign = n < 0 ? -1 : 1;
           await p.c.preview.to(n + sign);
@@ -398,10 +397,10 @@ async function earlyChecks() {
         const sel = [r.pick(comps).key];
         for (const p of ps) p.c.setView({ book: 'cur', hidden: [], selection: sel });
       }
-      if (s % 4 === 0 && op.kind !== 'material')
+      if (s % 4 === 0)
         await Promise.all(
           ps.map(async (p) => {
-            await p.c.preview.start({ keys: op.keys, kind: op.kind as 'push' | 'translate', dir: op.dir });
+            await p.c.preview.start({ keys: op.keys, kind: op.kind, dir: op.dir });
             await p.c.preview.to(op.n);
             await p.c.apply({ fromPreview: true });
           }),

@@ -261,7 +261,7 @@ export default function Section3DPage() {
   useEffect(() => {
     // 換模型、切「改前」：預覽收掉
     drag.move(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在換模型或切模式時收掉預覽，不隨 drag 物件重跑
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在換模型或切模式時收掉預覽，不隨 drag 物件重跑
   }, [ed.meta, mode]);
 
   // ---- 剛做完一步：改到的外框閃一下 ----
@@ -269,12 +269,12 @@ export default function Section3DPage() {
     if (!ed.last?.box || mode !== 'now') return;
     view.current?.flash();
     view.current?.stepBox(ed.last.box);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在新的一步完成時閃一下，不隨 mode 重跑
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在新的一步完成時閃一下，不隨 mode 重跑
   }, [ed.last]);
   // 沒有改動時「改前」沒有意義
   useEffect(() => {
     if (mode === 'orig' && !ed.diffCount) setMode('now');
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- setMode 是 state setter，穩定
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setMode 取自 ed.setMode，是穩定的 setter
   }, [mode, ed.diffCount]);
   // 有改動時，關閉或重新整理前先問一下
   const dirty = ed.diffCount > 0;

@@ -2,8 +2,8 @@
   // 測試腳本與 Node 版 Worker 入口的型別檢查（主設定 tsconfig.json 不含它們）
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["node"]
+    "types": ["node", "vite/client"]
   },
-  "include": ["scripts", "src/core/worker/node-*.ts", "node_modules/vite/client.d.ts"],
+  "include": ["scripts", "src/core/worker/node-*.ts"],
   "exclude": []
 }

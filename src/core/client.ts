@@ -309,8 +309,8 @@ export class VoxelClient {
   rename(id: number, name: string) {
     return this.call('rename', { id, name });
   }
-  async material(keys: string[], m: number): Promise<StepReply> {
-    return this.stepOut(await this.call('material', { keys, m }));
+  async material(keys: string[], m: number, onProgress?: (p: ProgressInfo) => void): Promise<StepReply> {
+    return this.stepOut(await this.call('material', { keys, m }, { onProgress }));
   }
   async undo() {
     return this.stepOut(await this.call('undo'));

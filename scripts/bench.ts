@@ -241,7 +241,9 @@ function mesh(doc: Doc) {
  */
 function yields(doc: Doc) {
   const out: Record<string, unknown>[] = [];
-  for (const b of OPS) {
+  // 換材質（plan v27 第 7.2、7.4 節）：和其他操作走同一條路，所以也量相鄰兩次讓出的最長間隔
+  const MATERIAL_OPS: BenchOp[] = demo === 2 ? [] : [{ name: 'Poly 換材質', mat: 6, op: { kind: 'material', dir: [0, 0, 0], n: 1, m: 9 } }];
+  for (const b of [...OPS, ...MATERIAL_OPS]) {
     const gaps: number[] = [];
     for (let i = 0; i < reps; i++) {
       const op = opOf(doc, b);

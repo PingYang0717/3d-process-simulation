@@ -3,7 +3,7 @@
 import type { Structures } from '../struct/graph';
 import { type Block, type Vec3, BS, axisOf, bkeyVec } from '../types';
 import { brickAt } from '../store/table';
-import { BATCH, GONE, ROW_CACHE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1, translateK } from './rows';
+import { BATCH, GONE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1, translateK } from './rows';
 import type { Overlay } from './overlay';
 
 export interface MoveOp {
@@ -76,8 +76,7 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
   rowClock.t = performance.now();
   const a = axisOf(op.dir);
   const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
-  // 排快取（ROW_CACHE）開著時不分段：分段的寫入不記排快取的寫入日誌
-  const batch = BATCH.on && !ROW_CACHE.on && tags.length === 1;
+  const batch = BATCH.on && tags.length === 1;
   while (done < steps && tags.length) {
     const cp = ov.checkpoint();
     onLevel?.(cp, done);

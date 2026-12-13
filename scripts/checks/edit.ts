@@ -1,7 +1,8 @@
 // check edit（plan v25 工作包 1.3）：固定案例的指紋；預覽拖來拖去再提交＝直接 apply；每一步不變量；重播相同。
 import { checkInvariants } from '../../src/core/history/history';
 import { computeRowMask, rowUniform } from '../../src/core/edit/rowmask';
-import { BATCH, ROW_CACHE, batchStats, lastWalk, posA, resetChangePoints, rowCacheStats, shiftSeg, walk, writeShift } from '../../src/core/edit/rows';
+import { type CpArena, type WalkOut, BATCH, batchStats, posA, walk, writeShift } from '../../src/core/edit/rows';
+import { shiftSeg } from '../ref/shiftSeg';
 import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';
 import { PreviewSession } from '../../src/core/edit/session';
 import { type Block, type Vec3, axisOf, bkeyVec } from '../../src/core/types';
@@ -54,9 +55,6 @@ export function run() {
   previewVsApply('複雜範例 ×1', { demo: 2, scale: 1 }, 202, 40);
   rowMaskCheck();
   changePointCheck();
-  rowCacheDouble('簡單範例 ×1', { demo: 1, scale: 1 }, 808, 40);
-  rowCacheDouble('複雜範例 ×1', { demo: 2, scale: 1 }, 909, 40);
-  rowCachePreview();
   batchDouble('簡單範例 ×1', { demo: 1, scale: 1 }, 1201, 60);
   batchDouble('複雜範例 ×1', { demo: 2, scale: 1 }, 1302, 60);
   batchPreview();
@@ -175,20 +173,21 @@ function changePointCheck() {
       const c = p[a] + R.int(-3, 3);
       const lo = a === 0 ? A.bounds.x0 : a === 1 ? A.bounds.y0 : A.bounds.z0;
       const hi = a === 0 ? A.bounds.x1 : a === 1 ? A.bounds.y1 : A.bounds.z1;
-      resetChangePoints();
-      const q = walk(A, a, u, w, c, s, 1, lo - 1, hi + 1, null);
-      const { air, cp0, n } = lastWalk();
+      const cp: CpArena = { a: new Int32Array(3 * 64), n: 0 };
+      const wr: WalkOut = { air: NaN, cp0: 0, n: 0 };
+      const q = walk(A, a, u, w, c, s, 1, lo - 1, hi + 1, null, cp, wr);
+      const { air, cp0, n } = wr;
       let to: number;
       if (out) {
         if (Number.isNaN(air)) continue;
         to = air;
-        writeShift(A, a, u, w, cp0, n, to, s, true);
+        writeShift(A, cp, a, u, w, cp0, n, to, s, true);
         shiftSeg(B, a, u, w, c, s, Math.abs(to - c) + 1, true);
       } else {
         const end = Number.isNaN(air) ? q : air + s;
         const K = Math.abs(end - c) - 1;
         to = c + K * s;
-        writeShift(A, a, u, w, cp0, n, to, s, false);
+        writeShift(A, cp, a, u, w, cp0, n, to, s, false);
         shiftSeg(B, a, u, w, c, s, K + 1, false);
       }
       rows++;
@@ -202,88 +201,6 @@ function changePointCheck() {
     }
   }
   if (!bad) pass(`${rows} 排（外推、內縮各半；跨磚 ${cross} 排；有選取標記的暫存層 ${tagged} 排）照變化點寫入的結果和 shiftSeg 相同`);
-}
-
-// ---------------------------------------------------------------- 工作包 8：排快取
-
-/** 兩個暫存層寫過的磚與選取標記完全相同（空字串＝相同）。 */
-function sameOverlay(x: Overlay, y: Overlay): string {
-  if (x.data.size !== y.data.size) return `寫過的磚 ${x.data.size} ≠ ${y.data.size}`;
-  for (const [k, d] of x.data) {
-    const e = y.data.get(k);
-    if (!e || !eqBytes(d, e)) return `磚 ${k} 的材質不同`;
-  }
-  const tx = [...x.tags].filter(([, t]) => t.some((v) => v));
-  const ty = new Map([...y.tags].filter(([, t]) => t.some((v) => v)));
-  if (tx.length !== ty.size) return `有標記的磚 ${tx.length} ≠ ${ty.size}`;
-  for (const [k, t] of tx) {
-    const u = ty.get(k);
-    if (!u || !t.every((v, i) => v === u[i])) return `磚 ${k} 的選取標記不同`;
-  }
-  return '';
-}
-
-/**
- * plan v25 工作包 8.2：同一串操作在排快取開、關兩種設定下各跑一次，每一格之後比對暫存層（開的那次同時開斷言模式）。
- * 每步 1–12 格；三個軸、外推、內縮、平移、單選、多選都要出現。
- */
-function rowCacheDouble(name: string, model: Model, seed: number, steps: number) {
-  section(`edit：排快取 開＝關（${name}，${steps} 步，每步 1–12 格；plan v25 工作包 8.2）`);
-  const doc = loadDoc(model);
-  const R = rng(seed);
-  const seen = new Set<string>();
-  let units = 0;
-  let bad = '';
-  const s0 = { ...rowCacheStats };
-  const on0 = ROW_CACHE.on;
-  const t0 = performance.now();
-  try {
-    for (let s = 1; s <= steps && !bad; s++) {
-      const comps = doc.st.list().filter((c) => c.count > 30);
-      if (!comps.length) break;
-      const multi = R.next() < 0.25;
-      const keys = multi ? [...new Set([R.pick(comps).key, R.pick(comps).key, R.pick(comps).key])] : [R.pick(comps).key];
-      const dir = R.pick(DIRS);
-      const r = R.next();
-      const kind = r < 0.35 ? 'translate' : 'push';
-      const n = R.int(1, 12) * (kind === 'push' && r > 0.7 ? -1 : 1);
-      const op: MoveOp = { kind, keys, dir, n };
-      seen.add(`${axisOf(dir)}:${kind}${kind === 'push' ? (n > 0 ? '+' : '-') : ''}:${keys.length > 1 ? 'm' : '1'}`);
-      const A = doc.overlay(keys);
-      const B = doc.overlay(keys);
-      const aliveA = A.tags.map(() => true);
-      const aliveB = B.tags.map(() => true);
-      let repB = { done: 0, stop: null as Block | null };
-      for (let k = 1; k <= Math.abs(n) && !bad; k++) {
-        const opk = { ...op, n: Math.sign(n) * k };
-        ROW_CACHE.on = false;
-        const ra = runSync(runOp(A.ov, opk, A.tags, aliveA, k - 1));
-        ROW_CACHE.on = true;
-        ROW_CACHE.assert = true;
-        try {
-          repB = runSync(runOp(B.ov, opk, B.tags, aliveB, k - 1));
-        } catch (e) {
-          bad = `第 ${s} 步 ${JSON.stringify(op)} 第 ${k} 格：${(e as Error).message}`;
-          break;
-        } finally {
-          ROW_CACHE.assert = false;
-        }
-        units++;
-        const d = ra.done !== repB.done || JSON.stringify(ra.stop) !== JSON.stringify(repB.stop) ? `做到 ${ra.done}／${repB.done} 格` : sameOverlay(A.ov, B.ov);
-        if (d) bad = `第 ${s} 步 ${JSON.stringify(op)} 第 ${k} 格：${d}`;
-        if (repB.done < k) break;
-      }
-      if (!bad && repB.done) doc.commit(B.ov, op, repB.done, blockKey(doc.st, B.ov, repB.stop), B.ids);
-    }
-  } finally {
-    ROW_CACHE.on = on0;
-    ROW_CACHE.assert = false;
-  }
-  const hits = rowCacheStats.hits - s0.hits;
-  const misses = rowCacheStats.misses - s0.misses;
-  ok(seen.size >= 12, `操作種類太少：${[...seen].join(' ')}`);
-  ok(hits > 0, '排快取一次都沒命中');
-  if (ok(!bad, `${name}：${bad}`)) pass(`${units} 格相同、斷言都成立（命中 ${hits.toLocaleString()} 排、沒命中 ${misses.toLocaleString()} 排；${seen.size} 種操作；${((performance.now() - t0) / 1000).toFixed(1)} s）`);
 }
 
 /** 兩個暫存層的內容相同（寫過的磚可以不同：只有一邊寫過的那塊要和底下的相同）、選取標記相同、外框相同。 */
@@ -401,37 +318,4 @@ function batchPreview() {
     if (!bad && d) bad = `${name}：${d}`;
   }
   if (ok(!bad, bad)) pass(`${cases.map((c) => c[0]).join('、')}：預覽拖到 8、拖回 3、再到 6，提交的指紋＝直接做 6 格`);
-}
-
-/** plan v25 工作包 8.4：PreviewSession 逐格拖到 8、拖回 3、再拖到 6＝直接做 6 格（排快取開、斷言模式）。 */
-function rowCachePreview() {
-  section('edit：排快取 預覽拖到 8、拖回 3、再到 6＝直接 6 格');
-  let bad = '';
-  for (const [name, mat, kind, dir] of [
-    ['fin 平移', 3, 'translate', [1, 0, 0]],
-    ['Poly 外推', 6, 'push', [0, -1, 0]],
-  ] as const) {
-    const a = loadDoc({ demo: 1, scale: 1 });
-    const b = loadDoc({ demo: 1, scale: 1 });
-    const key = a.st.list().find((c) => c.mat === mat)!.key;
-    const on0 = ROW_CACHE.on;
-    ROW_CACHE.on = true;
-    ROW_CACHE.assert = true;
-    try {
-      const ps = new PreviewSession(a, { keys: [key], kind, dir: [...dir] as Vec3 });
-      for (let k = 1; k <= 8; k++) runSync(ps.to(k));
-      for (let k = 7; k >= 3; k--) runSync(ps.to(k));
-      for (let k = 4; k <= 6; k++) runSync(ps.to(k));
-      ps.commit();
-    } catch (e) {
-      bad = `${name}：${(e as Error).message}`;
-    } finally {
-      ROW_CACHE.on = on0;
-      ROW_CACHE.assert = false;
-    }
-    b.apply({ kind, keys: [key], dir: [...dir] as Vec3, n: 6 });
-    const d = diffPrints(prints(a, null, true), prints(b, null, true));
-    if (!bad && d) bad = `${name}：${d}`;
-  }
-  if (ok(!bad, bad)) pass('fin 平移、Poly 外推：預覽拖到 8、拖回 3、再到 6，提交的指紋＝直接做 6 格');
 }

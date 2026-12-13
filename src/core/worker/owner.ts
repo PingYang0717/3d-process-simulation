@@ -5,7 +5,7 @@ import { demoComplexVolume, demoVolume } from '../demo';
 import { flags } from '../flags';
 import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
-import { type MoveOp, blockKey, runOp, runSync } from '../edit/engine';
+import { type MoveOp, blockKey, runOp } from '../edit/engine';
 import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
 import { diffSummarySteps } from '../history/diff';
@@ -20,7 +20,6 @@ import { assemble, type BuildBatch } from '../store/build';
 import type { BrickTable } from '../store/table';
 import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
-import { verifySteps } from '../struct/verify';
 import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
@@ -39,6 +38,8 @@ import {
   transferables,
 } from './protocol';
 import { type Port, tick } from './transport';
+import { ownerStats } from './stats';
+import { Verifier } from './verifier';
 
 class Cancelled extends Error {
   constructor() {
@@ -48,8 +49,6 @@ class Cancelled extends Error {
 
 /** 碰到的網格塊超過這麼多塊時，預覽不送網格、只回外框。 */
 const PREVIEW_MAX_CHUNKS = 64;
-/** 量測用（plan v26 W0）：擁有者實際開始算的 previewTo 次數、花在預覽規則上的時間（不含讓出）。'metrics' 查詢回傳。 */
-export const ownerStats = { previewRuns: 0, previewMs: 0, verifyRuns: 0, verifyAborts: 0, verifyMs: 0 };
 /** 一次 meshes 事件最多幾個網格塊。 */
 const EVENT_CHUNKS = 32;
 /** 一個 labelBricks 工作幾塊磚。 */
@@ -101,11 +100,7 @@ export class Owner {
   private deferred: Request[] = [];
   /** 名牌更新期間主圖層讀的新磚表、已經提早排的網格塊（plan v26 W2）。 */
   private early: { table: BrickTable; keys: Set<number> } | null = null;
-  /** 名牌對答案（plan v26 W3）：閒置計時器、驗過的版本、是否正在驗、最近一步的操作（不一致時印出來）。 */
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private verifiedVersion = -1;
-  private verifying = false;
-  private lastOp = '';
+  private readonly verifier: Verifier;
   private pvOp: { keys: string[]; kind: string; dir: Vec3; n: number } | null = null;
 
   constructor(
@@ -114,6 +109,19 @@ export class Owner {
   ) {
     this.doc = new Doc((id) => this.names.get(id) ?? `材質 ${id}`, opts.shared);
     this.pool = opts.makePool(this.doc.pool.shared ? this.doc.pool : null);
+    this.verifier = new Verifier({
+      doc: this.doc,
+      pool: this.pool,
+      emit: (e) => this.emit(e),
+      structsReady: () => this.structsReady,
+      interrupted: () => this.busy || this.writes.length > 0 || !!this.session,
+      repaired: () => {
+        this.resolveSelection();
+        this.rebuildAll('selection', null);
+        this.publishStructs(true);
+        this.emitState();
+      },
+    });
     port.onMessage((m) => this.onMessage(m));
   }
 
@@ -165,78 +173,13 @@ export class Owner {
       }
       this.current = null;
       this.cancelled.delete(r.id);
-      if (r.type !== 'previewTo') this.lastOp = r.type === 'apply' ? this.opText(r.payload) : r.type;
+      this.verifier.noteOp(r.type, r.payload, this.pvOp);
       const d = this.deferred;
       this.deferred = [];
       for (const q of d) void this.read(q);
     }
     this.busy = false;
-    this.armVerify();
-  }
-
-  private opText(p: unknown): string {
-    if ((p as { fromPreview?: boolean })?.fromPreview) return `apply 拖拉 ${JSON.stringify(this.pvOp)}`;
-    return `apply ${JSON.stringify(p)}`;
-  }
-
-  // ---------------------------------------------------------------- 名牌對答案（plan v26 W3）
-
-  /** 最後一個寫入完成後重設：連續閒置 flags.structVerifyIdleMs 才開始。 */
-  private armVerify() {
-    if (!flags.structVerify) return;
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null;
-      void this.maybeVerify();
-    }, flags.structVerifyIdleMs);
-  }
-
-  private interrupted() {
-    return this.busy || this.writes.length > 0 || !!this.session;
-  }
-
-  /** 自動修正（原計畫 5.4）：名牌換成從頭重建的、名字沿用；重新發布結構清單、重建選取圖層，再對一次答案。 */
-  private repairStructs(v: number, detail: string) {
-    this.doc.repairStructs();
-    const again = runSync(verifySteps(this.doc, Infinity));
-    this.resolveSelection();
-    this.rebuildAll('selection', null);
-    this.publishStructs(true);
-    this.emitState();
-    if (!again.ok) console.error(`名牌自動修正後仍不一致：版本 ${v}；${again.detail}`);
-    this.emit({ event: 'structCheck', version: v, ok: again.ok, detail: again.ok ? `已自動修正（${detail}）` : `自動修正後仍不一致：${again.detail}` });
-  }
-
-  private async maybeVerify() {
-    if (!this.structsReady || this.verifying || this.verifiedVersion === this.doc.version) return;
-    // 還沒閒下來（有寫入、預覽工作階段、幫手還有工作）：再等一輪
-    if (this.interrupted() || this.pool.pending()) return this.armVerify();
-    const v = this.doc.version;
-    const t0 = performance.now();
-    this.verifying = true;
-    ownerStats.verifyRuns++;
-    try {
-      const g = verifySteps(this.doc);
-      for (;;) {
-        // 有寫入或 previewStart 進來：放棄，下次閒置再驗（寫入結束時會重設計時器）
-        if (this.interrupted() || this.doc.version !== v) {
-          ownerStats.verifyAborts++;
-          return;
-        }
-        const r = g.next();
-        if (r.done) {
-          this.verifiedVersion = v;
-          if (!r.value.ok) console.error(`名牌對答案不一致：版本 ${v}；${r.value.detail}；最近一步 ${this.lastOp || '（載入）'}`);
-          this.emit({ event: 'structCheck', version: v, ok: r.value.ok, detail: r.value.detail });
-          if (!r.value.ok) this.repairStructs(v, r.value.detail);
-          return;
-        }
-        await tick();
-      }
-    } finally {
-      this.verifying = false;
-      ownerStats.verifyMs += performance.now() - t0;
-    }
+    this.verifier.arm();
   }
 
   /** 讓出一次；被取消就丟出 Cancelled。 */
@@ -397,7 +340,7 @@ export class Owner {
     this.dims = dims;
     this.voxelsReady = true;
     this.structsReady = false;
-    this.verifiedVersion = -1;
+    this.verifier.verifiedVersion = -1;
     this.published.clear();
     this.planner = new MeshPlanner(chunkSizeFor(X * Y * Z));
     this.view.selection = [];

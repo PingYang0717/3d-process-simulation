@@ -178,7 +178,7 @@ const toGeometry = (m: ChunkMesh, n: number) => {
 const boxEdges = (b: BBox) => new EdgesGeometry(new BoxGeometry(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1));
 const axisOf = (d: Vec3) => (d[0] ? 0 : d[1] ? 1 : 2);
 const AXIS_RGB: Record<Axis, string> = { x: '#e5484d', y: '#30a46c', z: '#3e63dd' };
-/** 描邊（EdgesGeometry）的 quad 數上限：超過就不描。 */
+/** 描邊的 quad 數上限：超過就不描。 */
 const EDGE_QUADS_MAX = 60000;
 
 /**
@@ -661,8 +661,12 @@ export function View3D({
         L.parts.set(ch.key, m);
         if (e.layer === 'selection') {
           selQuads += ch.quads;
-          if (selQuads <= EDGE_QUADS_MAX) {
-            const ln = new LineSegments(new EdgesGeometry(m.geometry, 30), edges.material);
+          if (selQuads <= EDGE_QUADS_MAX && ch.lines?.length) {
+            // 外框線由幫手依格子算好（mesh/outline.ts），一條線 2 個頂點
+            const lg = new BufferGeometry();
+            lg.setAttribute('position', new BufferAttribute(ch.lines, 3));
+            lg.boundingSphere = m.geometry.boundingSphere;
+            const ln = new LineSegments(lg, edges.material);
             ln.position.copy(m.position);
             ln.renderOrder = 5;
             edges.group.add(ln);

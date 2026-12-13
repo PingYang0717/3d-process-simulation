@@ -14,6 +14,8 @@ export interface ChunkMesh {
   /** 每頂點 4 個：[材質編號, 法線編號 0..5, 旗標, 0]。 */
   attrs: Uint8Array;
   indices: Uint16Array | Uint32Array;
+  /** 只有選取圖層有：外框線，每條 6 個數［x0,y0,z0,x1,y1,z1］，相對於原點（outline.ts）。 */
+  lines?: Int16Array;
 }
 
 /** 法線編號：0 +x、1 -x、2 +y、3 -y、4 +z、5 -z。 */

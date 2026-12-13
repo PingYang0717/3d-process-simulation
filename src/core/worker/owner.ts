@@ -818,7 +818,7 @@ export class Owner {
       return { input: { n, key, origin, tiles, table, hidden: this.view.hidden.slice() }, transfer: [tiles.buffer, table.cells.buffer] };
     }
     const codes = chunkCodes(layer, { pool: this.doc.pool, table: t, st: this.doc.st }, this.viewSpec(), n, cx, cy, cz);
-    return { input: { n, key, origin, tiles, codes }, transfer: [tiles.buffer, codes.buffer] };
+    return { input: { n, key, origin, tiles, codes, lines: layer === 'selection' }, transfer: [tiles.buffer, codes.buffer] };
   }
 
   private setView(v: ViewRequest) {

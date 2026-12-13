@@ -4,6 +4,7 @@ import { decodeVti, inspectVti } from '../io/vti';
 import { decodeNpy } from '../demo';
 import { mainCodes } from '../mesh/faces';
 import { type ChunkMesh, greedyChunk } from '../mesh/greedy';
+import { outlineChunk } from '../mesh/outline';
 import { SLAB_SLOTS } from '../store/pool';
 import { type BuildBatch, buildBatch } from '../store/build';
 import type { BrickTable } from '../store/table';
@@ -37,6 +38,8 @@ export interface MeshChunkInput {
   /** 共用模式（只限 main 圖層）：外擴 1 格碰到的磚的表值，與隱藏的材質。 */
   table?: { origin: Vec3; size: Vec3; cells: Int32Array };
   hidden?: Uint8Array;
+  /** 選取圖層：多算外框線（ChunkMesh.lines）。 */
+  lines?: boolean;
 }
 
 export interface LabelInput {
@@ -99,7 +102,9 @@ const JOBS: { [K in JobKind]: (i: JobInput[K], slots: SlotReader | null) => JobO
       const t: BrickTable = { origin: i.table.origin, size: i.table.size, cells: i.table.cells };
       codes = mainCodes(slots, t, i.hidden, box, codeBuf.subarray(0, N));
     }
-    return greedyChunk(codes, i.n, i.key, i.origin, i.tiles);
+    const m = greedyChunk(codes, i.n, i.key, i.origin, i.tiles);
+    if (i.lines && m.quads) m.lines = outlineChunk(codes, i.n);
+    return m;
   },
   labelBricks(i, slots) {
     const out: PackedLabels[] = [];

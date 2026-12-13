@@ -11,6 +11,8 @@ import { PreviewSession } from '../../src/core/edit/session';
 import { runSync } from '../../src/core/edit/engine';
 import { readBox, contentBox } from '../../src/core/store/table';
 import { type Box, type Vec3, AIR } from '../../src/core/types';
+import { BufferAttribute, BufferGeometry, EdgesGeometry } from 'three';
+import { outlineChunk, unitLines } from '../../src/core/mesh/outline';
 import { unitFaces } from '../ref/unitFaces';
 import { type Model, DIRS, loadDoc, matName } from './cases';
 import { eqBytes, ok, pass, rng, section, time } from './util';
@@ -72,7 +74,7 @@ function compareFaces(name: string, box: Box, meshes: Map<number, ChunkMesh>, co
 export function sameMesh(a: ChunkMesh | undefined, b: ChunkMesh | undefined) {
   if (!a || !b) return !a === !b;
   const u8 = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-  return a.quads === b.quads && eqBytes(u8(a.positions), u8(b.positions)) && eqBytes(u8(a.attrs), u8(b.attrs)) && eqBytes(u8(a.indices), u8(b.indices));
+  return a.quads === b.quads && eqBytes(u8(a.positions), u8(b.positions)) && eqBytes(u8(a.attrs), u8(b.attrs)) && eqBytes(u8(a.indices), u8(b.indices)) && !a.lines === !b.lines && (!a.lines || eqBytes(u8(a.lines), u8(b.lines!)));
 }
 
 /** 一步之後選取圖層要排的網格塊（照 owner.afterStep）。 */
@@ -294,10 +296,136 @@ function selectionCodesCheck(name: string, model: Model) {
   if (ok(!bad && !outside, `${name}：selectionCodes 和舊寫法不同 ${bad} 塊；選取網格塊集合以外卻有內容 ${outside} 塊`)) pass(`${name}：200 個網格塊的選取顯示碼和舊寫法逐格相同（${nonzero} 塊有內容）`);
 }
 
+
+/** 選取描邊（plan v27 §5.5）：網格塊 16 與 32 拆回單位線相同且無重複；和整個選取網格的 EdgesGeometry（30°）線集合相同。 */
+function outlineCheck(name: string, model: Model) {
+  const doc = loadDoc(model);
+  const comps = doc.st.list();
+  const mats = [...new Set(comps.map((c) => c.mat))];
+  const R = rng(23);
+  const sels: { label: string; ids: Set<number>; hid: Uint8Array }[] = [];
+  const idOf = (c: { key: string }) => doc.st.idOfKey(c.key);
+  const hid = new Uint8Array(256);
+  hid[mats[1]] = 1;
+  sels.push({ label: '3 個結構', ids: new Set([idOf(comps.find((c) => c.mat === 3)!), idOf(comps[comps.length - 1]), idOf(comps.find((c) => c.mat === mats[1])!)]), hid: new Uint8Array(256) });
+  sels.push({ label: '隱藏一種材質', ids: sels[0].ids, hid });
+  sels.push({ label: '全部結構', ids: new Set(comps.map(idOf)), hid: new Uint8Array(256) });
+  const small = comps.filter((c) => c.count < 3000);
+  for (let k = 0; k < 3 && small.length; k++) sels.push({ label: `隨機 ${k + 1}`, ids: new Set(Array.from({ length: R.int(1, 4) }, () => idOf(R.pick(small)))), hid: new Uint8Array(256) });
+  for (const s of sels) {
+    const sv: ViewSpec = { hidden: s.hid, selection: s.ids };
+    const sets: Set<string>[] = [];
+    let dups = 0;
+    for (const n of [16, 32]) {
+      const set = new Set<string>();
+      const dup = { n: 0 };
+      for (const m of meshAll(doc, 'selection', sv, n).values()) {
+        if (!m.lines) dups++;
+        else unitLines(m.lines, m.origin, set, dup);
+      }
+      dups += dup.n;
+      sets.push(set);
+    }
+    let diff = 0;
+    for (const k of sets[0]) if (!sets[1].has(k)) diff++;
+    for (const k of sets[1]) if (!sets[0].has(k)) diff++;
+    // 對照：整個選取網格（單位面）做一次 EdgesGeometry
+    const faces = new Map<string, number>();
+    const fd = { n: 0 };
+    for (const m of meshAll(doc, 'selection', sv, 32).values()) unitFaces(m, faces, fd);
+    const pos: number[] = [];
+    for (const key of faces.keys()) {
+      const [x, y, z, ni] = key.split(',').map(Number);
+      const a = ni >> 1;
+      const u = (a + 1) % 3;
+      const v = (a + 2) % 3;
+      const c = [x, y, z];
+      const base = c[a] + (ni & 1 ? 0 : 1);
+      const pt = (du: number, dv: number) => {
+        const p = [0, 0, 0];
+        p[a] = base;
+        p[u] = c[u] + du;
+        p[v] = c[v] + dv;
+        return p;
+      };
+      const q = [pt(0, 0), pt(1, 0), pt(1, 1), pt(0, 1)];
+      const tri = ni & 1 ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+      for (const i of tri) pos.push(...q[i]);
+    }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+    const e = new EdgesGeometry(g, 30).getAttribute('position');
+    const ref = new Set<string>();
+    for (let i = 0; i < e.count; i += 2) {
+      const p = [e.getX(i), e.getY(i), e.getZ(i)];
+      const q = [e.getX(i + 1), e.getY(i + 1), e.getZ(i + 1)];
+      const a = p[0] !== q[0] ? 0 : p[1] !== q[1] ? 1 : 2;
+      const lo = p[a] < q[a] ? p : q;
+      ref.add(`${a}:${lo.join(',')}`);
+    }
+    let bad = 0;
+    for (const k of ref) if (!sets[0].has(k)) bad++;
+    for (const k of sets[0]) if (!ref.has(k)) bad++;
+    if (ok(!dups && !diff && !bad && sets[0].size > 0, `${name} 選取描邊（${s.label}）：缺 lines 或重複 ${dups}、16 與 32 不同 ${diff}、和 EdgesGeometry 不同 ${bad}（線 ${sets[0].size}）`))
+      pass(`${name} 選取描邊（${s.label}）：${sets[0].size.toLocaleString()} 條單位線，網格塊 16＝32、無重複，和整個網格的 EdgesGeometry 相同（${faces.size.toLocaleString()} 個單位面）`);
+  }
+}
+
+/** 隨機雜訊體素（有很多對角、交叉）：outlineChunk 在網格塊 16 與 32 拆回單位線後相同、無重複，而且等於逐線暴力數格。 */
+function outlineNoiseCheck() {
+  const R = rng(31);
+  const S = 64;
+  const lo = -3;
+  const vox = new Uint8Array(S * S * S);
+  for (let i = 0; i < vox.length; i++) vox[i] = R.next() < 0.3 ? 1 : 0;
+  const at = (x: number, y: number, z: number) => (x < lo || y < lo || z < lo || x >= lo + S || y >= lo + S || z >= lo + S ? 0 : vox[((z - lo) * S + (y - lo)) * S + (x - lo)]);
+  const sets: Set<string>[] = [];
+  const dup = { n: 0 };
+  for (const n of [16, 32]) {
+    const set = new Set<string>();
+    for (let cz = Math.floor(lo / n); cz * n < lo + S; cz++)
+      for (let cy = Math.floor(lo / n); cy * n < lo + S; cy++)
+        for (let cx = Math.floor(lo / n); cx * n < lo + S; cx++) {
+          const P = n + 2;
+          const codes = new Uint16Array(P * P * P);
+          for (let z = 0; z < P; z++) for (let y = 0; y < P; y++) for (let x = 0; x < P; x++) codes[(z * P + y) * P + x] = at(cx * n + x - 1, cy * n + y - 1, cz * n + z - 1);
+          unitLines(outlineChunk(codes, n), [cx * n, cy * n, cz * n], set, dup);
+        }
+    sets.push(set);
+  }
+  // 暴力：每條單位線看圍著它的 4 格
+  const want = new Set<string>();
+  for (let z = lo; z <= lo + S; z++)
+    for (let y = lo; y <= lo + S; y++)
+      for (let x = lo; x <= lo + S; x++)
+        for (let a = 0; a < 3; a++) {
+          const u = (a + 1) % 3;
+          const v = (a + 2) % 3;
+          const p = [x, y, z];
+          const c = [0, 0, 0, 0].map((_, i) => {
+            const q = [p[0], p[1], p[2]];
+            q[u] -= i & 1 ? 0 : 1;
+            q[v] -= i & 2 ? 0 : 1;
+            return at(q[0], q[1], q[2]);
+          });
+          const cnt = c[0] + c[1] + c[2] + c[3];
+          if (cnt === 1 || cnt === 3 || (cnt === 2 && c[0] === c[3])) want.add(`${a}:${p.join(',')}`);
+        }
+  let diff = 0;
+  for (const k of want) if (!sets[0].has(k) || !sets[1].has(k)) diff++;
+  for (const k of sets[0]) if (!want.has(k)) diff++;
+  for (const k of sets[1]) if (!want.has(k)) diff++;
+  if (ok(!dup.n && !diff, `雜訊體素描邊：重複 ${dup.n}、和暴力不同 ${diff}`)) pass(`雜訊體素描邊：${want.size.toLocaleString()} 條單位線，網格塊 16＝32＝逐線暴力、無重複`);
+}
+
 export function run() {
   section('mesh：選取顯示碼逐磚產生（plan v25 工作包 2.2）');
   selectionCodesCheck('簡單範例 ×1', { demo: 1, scale: 1 });
   selectionCodesCheck('複雜範例 ×1', { demo: 2, scale: 1 });
+  section('mesh：選取描邊（plan v27 §5.5）');
+  outlineNoiseCheck();
+  outlineCheck('簡單範例 ×1', { demo: 1, scale: 1 });
+  outlineCheck('複雜範例 ×1', { demo: 2, scale: 1 });
   one('簡單範例 ×1', { demo: 1, scale: 1 });
   one('複雜範例 ×1', { demo: 2, scale: 1 });
 }

@@ -6,6 +6,7 @@ import { type Structures, fragId } from '../struct/graph';
 import type { OverlayView } from '../store/overlayView';
 import { type Box, type Vec3, AIR, B, bkey, bkeyVec } from '../types';
 import { type ChunkMesh, chunkKey, greedyChunk } from './greedy';
+import { outlineChunk } from './outline';
 
 export type LayerId = 'main' | 'selection' | 'preview';
 
@@ -231,7 +232,9 @@ export function candidateTiles(t: BrickTable, n: number, cx: number, cy: number,
 export function buildChunk(layer: LayerId, src: Parameters<typeof chunkCodes>[1], view: ViewSpec, n: number, cx: number, cy: number, cz: number): ChunkMesh {
   const codes = chunkCodes(layer, src, view, n, cx, cy, cz);
   const tiles = candidateTiles(src.table, n, cx, cy, cz, layer === 'preview' ? src.ov : null);
-  return greedyChunk(codes, n, chunkKey(cx, cy, cz), [cx * n, cy * n, cz * n], tiles);
+  const m = greedyChunk(codes, n, chunkKey(cx, cy, cz), [cx * n, cy * n, cz * n], tiles);
+  if (layer === 'selection' && m.quads) m.lines = outlineChunk(codes, n);
+  return m;
 }
 
 /** 一塊磚的表值在這個網格塊的範圍裡是不是「整塊同一種」：回傳那個表值（一般磚回 null）。 */

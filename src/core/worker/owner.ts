@@ -100,7 +100,7 @@ export class Owner {
   private deferred: Request[] = [];
   /** 名牌更新期間主圖層讀的新磚表、已經提早排的網格塊（plan v26 W2）。 */
   private early: { table: BrickTable; keys: Set<number> } | null = null;
-  private readonly verifier: Verifier;
+  readonly verifier: Verifier;
   private pvOp: { keys: string[]; kind: string; dir: Vec3; n: number } | null = null;
 
   constructor(

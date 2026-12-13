@@ -59,7 +59,7 @@ export class Verifier {
     this.d.emit({ event: 'structCheck', version: v, ok: again.ok, detail: again.ok ? `已自動修正（${detail}）` : `自動修正後仍不一致：${again.detail}` });
   }
 
-  private async maybeVerify() {
+  async maybeVerify() {
     const doc = this.d.doc;
     if (!this.d.structsReady() || this.verifying || this.verifiedVersion === doc.version) return;
     // 還沒閒下來（有寫入、預覽工作階段、幫手還有工作）：再等一輪

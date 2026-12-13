@@ -1,41 +1,30 @@
 // 擁有者（plan v24 §3.2、§3.9）：唯一的寫入者。寫入類請求嚴格依到達順序一次一個；規則每 8 毫秒讓出（一格做到一半也會，
 // plan v25 工作包 5），讓出時處理取消與唯讀查詢（訊息處理函式只會在讓出時被叫到，所以唯讀查詢讀的一定是上一個已提交的版本）。
 // 交易提交之後的名牌更新也分段讓出，但不可取消；「套用名牌 → 歷史 → 發布」不讓出。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
-import { demoComplexVolume, demoVolume } from '../demo';
 import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { type MoveOp, blockKey, runOp } from '../edit/engine';
 import { probe } from '../edit/probe';
 import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
-import { MeshPlanner, PRIORITY, chunkSizeFor } from '../mesh/planner';
 import { slice } from '../mesh/slice';
 import { type ExportRequest, exportTable } from '../io/export';
-import { assemble, type BuildBatch } from '../store/build';
-import type { BrickChange } from '../store/txn';
-import { unpackLabels } from '../struct/local';
-import { type Box, type PushOp, type Vec3, B, BS, unionInto } from '../types';
+import { type Box, type PushOp, type Vec3, B, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
-  type LoadInfo,
   type LoadRequest,
-  type MaterialName,
   type Request,
   type StepReply,
   type ViewRequest,
 } from './protocol';
 import { type Port, tick } from './transport';
 import { ownerStats } from './stats';
+import { labelChanged, loadVolume } from './load';
 import { Meshes } from './meshes';
 import { Preview } from './preview';
 import { Queue } from './queue';
 import { Publish } from './publish';
 import { Verifier } from './verifier';
-
-/** 一個 labelBricks 工作幾塊磚。 */
-const LABEL_BATCH = 128;
-/** 一步換掉的磚有這麼多塊還沒有磚內分群時，交給幫手（plan v25 工作包 6.2）。 */
-const LABEL_HELPERS_MIN = 512;
 
 export interface OwnerOptions {
   shared: boolean;
@@ -110,7 +99,26 @@ export class Owner {
     const p = r.payload as Record<string, unknown>;
     switch (r.type) {
       case 'load':
-        return this.load(r.id, p as unknown as LoadRequest);
+        return loadVolume(
+          {
+            doc: this.doc,
+            pool: this.pool,
+            publish: this.publish,
+            meshes: this.meshes,
+            verifier: this.verifier,
+            endPreview: () => this.preview.end(),
+            progress: (...a) => this.queue.progress(...a),
+            setNames: (m) => (this.names = m),
+            setFile: (f) => (this.file = f),
+            setDims: (d) => (this.dims = d),
+            clearSelection: () => {
+              this.view.selection = [];
+              this.selIds.clear();
+            },
+          },
+          r.id,
+          p as unknown as LoadRequest,
+        );
       case 'apply':
         return this.apply(r.id, p as unknown as PushOp | { fromPreview: true });
       case 'undo':
@@ -176,95 +184,6 @@ export class Owner {
     };
   }
 
-  private async load(id: number, q: LoadRequest): Promise<LoadInfo> {
-    this.preview.end();
-    const ms: Record<string, number> = {};
-    let t0 = performance.now();
-    this.names = new Map((q.materials as MaterialName[]).map((m) => [m.id, m.name]));
-    let data: Uint8Array;
-    let dims: Vec3;
-    let info: unknown;
-    const src = q.src;
-    this.file = null;
-    this.queue.progress(id, 'decode', 0, 1, false);
-    if ('demo' in src) {
-      const v = src.demo === 2 ? demoComplexVolume(src.scale ?? 1) : demoVolume(src.scale ?? 1);
-      data = v.data;
-      dims = [v.X, v.Y, v.Z];
-    } else if ('file' in src) {
-      this.file = src.file.slice(0);
-      const file = src.file;
-      const out = await this.pool.run('decode', () => ({ input: { file, name: src.name, options: src.options }, transfer: [file] }), 100);
-      if (!out) throw new Error('解碼被取消');
-      data = out.data;
-      dims = out.dims;
-      info = { info: out.info, valueMap: out.valueMap };
-    } else {
-      data = src.data;
-      dims = src.dims;
-    }
-    ms.decode = performance.now() - t0;
-    t0 = performance.now();
-    // 分批建磚（每批幾層磚，讓每個幫手至少分到兩批）
-    const [X, Y, Z] = dims;
-    const sz = Math.ceil(Z / B);
-    const per = Math.max(1, Math.ceil(sz / (this.pool.size * 2)));
-    const jobs: Promise<BuildBatch | null>[] = [];
-    let doneBatches = 0;
-    const total = Math.ceil(sz / per);
-    for (let bz = 0; bz < sz; bz += per) {
-      const nbz = Math.min(per, sz - bz);
-      const z0 = bz * B;
-      const z1 = Math.min(Z, (bz + nbz) * B);
-      jobs.push(
-        this.pool
-          .run(
-            'buildBricks',
-            () => {
-              const part = data.slice(z0 * X * Y, z1 * X * Y);
-              return { input: { data: part, dims: [X, Y, z1 - z0] as Vec3, bz0: bz, nbz }, transfer: [part.buffer] };
-            },
-            100,
-          )
-          .then((b) => {
-            this.queue.progress(id, 'build', ++doneBatches, total, false);
-            return b;
-          }),
-      );
-    }
-    const batches = (await Promise.all(jobs)) as BuildBatch[];
-    const t = assemble(this.doc.pool, dims, batches);
-    this.doc.loadTable(t);
-    ms.build = performance.now() - t0;
-    this.dims = dims;
-    this.publish.voxelsReady = true;
-    this.publish.structsReady = false;
-    this.verifier.verifiedVersion = -1;
-    this.publish.clearPublished();
-    this.view.selection = [];
-    this.selIds.clear();
-    this.meshes.reset(new MeshPlanner(chunkSizeFor(X * Y * Z)));
-    this.publish.updateViewBox(true);
-    this.publish.emitState();
-    // 網格：全量（離 target 近的先）
-    this.meshes.rebuildAll('main', q.target ?? null);
-    this.meshes.rebuildAll('selection', null);
-    // 磚內名牌：分批交給幫手
-    t0 = performance.now();
-    const slots = [...new Set(Array.from(t.cells).filter((c) => c >= 0))];
-    await this.labelSlots(slots, PRIORITY.full - 1, (done) => this.queue.progress(id, 'labels', done, slots.length, false));
-    ms.labels = performance.now() - t0;
-    t0 = performance.now();
-    this.doc.st.build(t);
-    this.doc.markBase();
-    ms.structs = performance.now() - t0;
-    this.publish.structsReady = true;
-    this.publish.publishStructs(true);
-    this.publish.emitState();
-    this.publish.emitSummary();
-    return { version: this.doc.version, dims, info, ms };
-  }
-
   private async apply(id: number, op: PushOp | { fromPreview: true }): Promise<StepReply> {
     const t0 = performance.now();
     let res: StepResult;
@@ -302,45 +221,6 @@ export class Owner {
   }
 
   /**
-   * 磚內分群分批交給幫手（每批 LABEL_BATCH 塊；複製模式傳 bytes，共用模式傳槽位），結果放回名牌快取。
-   * 載入與每一步共用（plan v25 工作包 6.2）。
-   */
-  private async labelSlots(slots: number[], priority: number, onBatch?: (done: number) => void) {
-    const jobs: Promise<void>[] = [];
-    let labeled = 0;
-    for (let k = 0; k < slots.length; k += LABEL_BATCH) {
-      const part = slots.slice(k, k + LABEL_BATCH);
-      jobs.push(
-        this.pool
-          .run(
-            'labelBricks',
-            () => {
-              if (this.pool.shared) return { input: { slots: Int32Array.from(part) } };
-              const bytes = new Uint8Array(part.length * BS);
-              part.forEach((s, i) => bytes.set(this.doc.pool.data(s), i * BS));
-              return { input: { bytes }, transfer: [bytes.buffer] };
-            },
-            priority,
-          )
-          .then((out) => {
-            out!.forEach((pl, i) => this.doc.st.putLabels(part[i], unpackLabels(pl)));
-            labeled += part.length;
-            onBatch?.(labeled);
-          }),
-      );
-    }
-    await Promise.all(jobs);
-  }
-
-  /** 一步換掉的磚還沒有磚內分群的：512 塊以上交給幫手（等待期間是讓出），少於 512 塊留給名牌更新階段 1 同步做。 */
-  private async labelChanged(changes: BrickChange[]) {
-    const st = this.doc.st;
-    const slots = [...new Set(changes.map((c) => c.after).filter((a) => a >= 0 && !st.hasLabels(a)))];
-    if (slots.length < LABEL_HELPERS_MIN) return;
-    await this.labelSlots(slots, PRIORITY.preview + 10);
-  }
-
-  /**
    * 交易已提交：名牌更新分段做（中途讓出，不檢查取消），最後 finish 一次套用（plan v25 工作包 5.3）。
    * 讓出期間進來的唯讀查詢讀上一個版本；寫入照舊排隊；出錯時 abort 放掉新磚表的槽位。
    */
@@ -350,7 +230,7 @@ export class Owner {
     try {
       // 交易提交之後先讓出一次（交易本身要幾十 ms）
       await tick();
-      await this.labelChanged(pc.changes);
+      await labelChanged(this, pc.changes);
       const g = pc.structs();
       let r = g.next();
       let phases = 0;

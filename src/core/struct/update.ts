@@ -37,6 +37,47 @@ export const voteConfig: { pairs: boolean; onVotes: ((votes: [number, number, nu
 const tgtCnt = [new Int32Array(1024), new Int32Array(1024)];
 const tgtFirst = [new Int32Array(1024), new Int32Array(1024)];
 
+/** scanPairs 回傳的磚內外框：x0 y0 z0 x1 y1 z1。 */
+const scanBox = new Int32Array(6);
+
+/**
+ * 階段 1 的逐格迴圈（plan v27 第 3.2 節）：獨立的一般函式，參數只有數字與陣列，讓引擎能穩定地最佳化它
+ * （放在大產生器裡時會一再被退回未最佳化的版本，時間在 22 與 190 ms 之間跳）。
+ * 逐格累加（舊片段, 新片段）這一對的格數與第一格（cnt、fst），回傳舊新資料不同的格數，改到的格子的磚內外框寫進 out。
+ */
+function scanPairs(oloc: Uint8Array | Uint16Array | null, nloc: Uint8Array | Uint16Array | null, od: Uint8Array | null, nd: Uint8Array | null, oU: number, nU: number, om: number, nm: number, nN: number, cnt: Int32Array, fst: Int32Array, out: Int32Array): number {
+  let lx0 = 16;
+  let ly0 = 16;
+  let lz0 = 16;
+  let lx1 = -1;
+  let ly1 = -1;
+  let lz1 = -1;
+  let changedCells = 0;
+  for (let i = 0; i < BS; i++) {
+    const k = (oloc ? oloc[i] : oU + 1) * nN + (nloc ? nloc[i] : nU + 1);
+    if (cnt[k]++ === 0) fst[k] = i;
+    if ((od ? od[i] : om) !== (nd ? nd[i] : nm)) {
+      changedCells++;
+      const x = i & 15;
+      const y = (i >> 4) & 15;
+      const z = i >> 8;
+      if (x < lx0) lx0 = x;
+      if (x > lx1) lx1 = x;
+      if (y < ly0) ly0 = y;
+      if (y > ly1) ly1 = y;
+      if (z < lz0) lz0 = z;
+      if (z > lz1) lz1 = z;
+    }
+  }
+  out[0] = lx0;
+  out[1] = ly0;
+  out[2] = lz0;
+  out[3] = lx1;
+  out[4] = ly1;
+  out[5] = lz1;
+  return changedCells;
+}
+
 /** 讓出的間隔（plan v25 工作包 5.2）：各階段之間，以及階段 1、4、6 的磚迴圈每 64 塊磚檢查一次。 */
 const YIELD_MS = 8;
 const TICK: Progress = { phase: 'structs', done: 0, total: 0, cancellable: false };
@@ -119,23 +160,15 @@ export function* updateStructures(st: Structures, before: BrickTable, after: Bri
       changedCells += BS;
       lx0 = ly0 = lz0 = 0;
       lx1 = ly1 = lz1 = 15;
-    } else
-      for (let i = 0; i < BS; i++) {
-        const k = (oloc ? oloc[i] : oU + 1) * nN + (nloc ? nloc[i] : nU + 1);
-        if (cnt[k]++ === 0) fst[k] = i;
-        if ((od ? od[i] : om) !== (nd ? nd[i] : nm)) {
-          changedCells++;
-          const x = i & 15;
-          const y = (i >> 4) & 15;
-          const z = i >> 8;
-          if (x < lx0) lx0 = x;
-          if (x > lx1) lx1 = x;
-          if (y < ly0) ly0 = y;
-          if (y > ly1) ly1 = y;
-          if (z < lz0) lz0 = z;
-          if (z > lz1) lz1 = z;
-        }
-      }
+    } else {
+      changedCells += scanPairs(oloc, nloc, od, nd, oU, nU, om, nm, nN, cnt, fst, scanBox);
+      lx0 = scanBox[0];
+      ly0 = scanBox[1];
+      lz0 = scanBox[2];
+      lx1 = scanBox[3];
+      ly1 = scanBox[4];
+      lz1 = scanBox[5];
+    }
     for (let k = 0; k < size; k++) if (cnt[k]) pairs.set(Math.floor(k / nN) * 65536 + (k % nN), [cnt[k], fst[k]]);
     if (lx1 >= 0) {
       const [bx, by, bz] = c.brick;

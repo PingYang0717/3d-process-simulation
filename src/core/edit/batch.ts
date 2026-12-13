@@ -194,6 +194,7 @@ function* planRows(ov: Overlay, id: number, a: number, s: number, rows: Rows): G
       cn = wr.n;
     }
     rowStats.cells += Math.abs(q - c);
+    // 碰到自己、或最外面的空格不是邊界外那一格：不是「一條無限長的線」，照逐格做
     if (air !== E || q !== E + s) {
       batchStats.fallback++;
       return null;

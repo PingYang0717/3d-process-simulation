@@ -10,6 +10,7 @@ const runners: Record<string, () => Promise<{ run: (args: string[]) => Promise<v
   mesh: () => import('./checks/mesh'),
   golden: () => import('./checks/golden'),
   ui: () => import('./checks/ui'),
+  practice: () => import('./checks/practice'),
 };
 const subs = Object.keys(runners);
 const list = sub === 'all' ? subs : [sub];

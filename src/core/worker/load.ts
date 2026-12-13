@@ -22,7 +22,7 @@ export interface LoadHost {
   pool: HelperPool;
   publish: Publish;
   meshes: Meshes;
-  verifier: { verifiedVersion: number };
+  verifier: { reset(): void };
   endPreview(): void;
   progress(id: number, phase: string, done: number, total: number, cancellable: boolean): void;
   setNames(names: Map<number, string>): void;
@@ -93,9 +93,8 @@ export async function loadVolume(h: LoadHost, id: number, q: LoadRequest): Promi
   h.doc.loadTable(t);
   ms.build = performance.now() - t0;
   h.setDims(dims);
-  h.publish.voxelsReady = true;
-  h.publish.structsReady = false;
-  h.verifier.verifiedVersion = -1;
+  h.publish.loaded();
+  h.verifier.reset();
   h.publish.clearPublished();
   h.clearSelection();
   h.meshes.reset(new MeshPlanner(chunkSizeFor(X * Y * Z)));
@@ -113,7 +112,7 @@ export async function loadVolume(h: LoadHost, id: number, q: LoadRequest): Promi
   h.doc.st.build(t);
   h.doc.markBase();
   ms.structs = performance.now() - t0;
-  h.publish.structsReady = true;
+  h.publish.structsBuilt();
   h.publish.publishStructs(true);
   h.publish.emitState();
   h.publish.emitSummary();

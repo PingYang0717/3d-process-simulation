@@ -33,22 +33,31 @@ export interface PreviewDeps {
 }
 
 export class Preview {
-  session: PreviewSession | null = null;
+  private s: PreviewSession | null = null;
   private previewSeq = 0;
   pvOp: { keys: string[]; kind: string; dir: Vec3; n: number } | null = null;
 
   constructor(private d: PreviewDeps) {}
 
+  get session() {
+    return this.s;
+  }
+
+  /** 預覽已經提交：工作階段交出去（預覽的網格由呼叫端另外處理）。 */
+  committed() {
+    this.s = null;
+  }
+
   start(q: PreviewQuery) {
     this.end();
-    this.session = new PreviewSession(this.d.doc, q);
+    this.s = new PreviewSession(this.d.doc, q);
     this.pvOp = { keys: q.keys, kind: q.kind, dir: q.dir, n: 0 };
     return { version: this.d.doc.version };
   }
 
   async to(id: number, q: { n: number; seq: number }): Promise<PreviewReply> {
     const { doc, meshes } = this.d;
-    const s = this.session;
+    const s = this.s;
     if (!s || !s.valid) throw new Error('stale');
     ownerStats.previewRuns++;
     if (this.pvOp) this.pvOp.n = q.n;
@@ -91,8 +100,8 @@ export class Preview {
   end() {
     const meshes = this.d.meshes;
     meshes.clearLingering();
-    if (!this.session && !meshes.hasPreview()) return;
-    this.session = null;
+    if (!this.s && !meshes.hasPreview()) return;
+    this.s = null;
     meshes.dropPreview();
   }
 }

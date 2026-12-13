@@ -225,7 +225,7 @@ export class Owner {
       if (!s || !s.valid) throw new Error('stale');
       res = await this.finishCommit(id, s.beginCommit());
       // 預覽的網格留到 main 圖層重建完才拿掉（不會先閃回舊的）
-      this.preview.session = null;
+      this.preview.committed();
       this.meshes.lingerPreview();
       if (!res.changed) this.preview.end();
     } else {

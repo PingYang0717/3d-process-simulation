@@ -15,14 +15,32 @@ export interface PublishDeps {
 }
 
 export class Publish {
-  voxelsReady = false;
-  structsReady = false;
+  private voxels = false;
+  private structs = false;
   viewBox: Box = { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0 };
   /** 已經用 structs 事件送出去的結構（key → Comp）：下一次只送差異。 */
   private published = new Map<string, Comp>();
   private summarySeq = 0;
 
   constructor(private d: PublishDeps) {}
+
+  get voxelsReady() {
+    return this.voxels;
+  }
+  get structsReady() {
+    return this.structs;
+  }
+
+  /** 磚表已經載入、名牌還沒建好。 */
+  loaded() {
+    this.voxels = true;
+    this.structs = false;
+  }
+
+  /** 名牌建好了。 */
+  structsBuilt() {
+    this.structs = true;
+  }
 
   /** 載入新檔案時：下一次 structs 事件整份重送。 */
   clearPublished() {

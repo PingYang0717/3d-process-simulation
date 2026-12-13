@@ -105,7 +105,7 @@ async function ownerRepairCheck() {
     const broken = splitOne(doc);
     const n0 = checks.length;
     const f0 = full;
-    owner.verifier.verifiedVersion = -1;
+    owner.verifier.reset();
     await owner.verifier.maybeVerify();
     await wait(() => checks.length >= n0 + 2 && full > f0);
     const [bad, fixed] = checks.slice(n0);

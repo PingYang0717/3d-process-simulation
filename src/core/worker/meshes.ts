@@ -169,14 +169,14 @@ export class Meshes {
     return { hidden: this.d.view().hidden, selection: this.d.selIds() };
   }
 
-  table(layer: LayerId): BrickTable {
+  private table(layer: LayerId): BrickTable {
     if (layer === 'main' && this.d.view().book === 'base') return this.d.doc.base;
     if (layer === 'main' && this.early) return this.early.table;
     return this.d.doc.cur;
   }
 
   /** 選到的結構佔的磚所在的網格塊，加上貼邊的鄰居（版本號變了就重算）。 */
-  selKeys(): Set<number> {
+  private selKeys(): Set<number> {
     if (!this.selChunkKeys || this.selChunkVer !== this.d.doc.version) {
       this.selChunkKeys = this.planner.selectionKeys(this.d.doc.st, this.d.selIds());
       this.selChunkVer = this.d.doc.version;
@@ -193,7 +193,7 @@ export class Meshes {
     this.scheduleChunks(layer, list, layer === 'main' ? PRIORITY.full : PRIORITY.selection);
   }
 
-  scheduleChunks(layer: LayerId, chunks: Vec3[], priority: number) {
+  private scheduleChunks(layer: LayerId, chunks: Vec3[], priority: number) {
     const n = this.planner.n;
     for (const [cx, cy, cz] of chunks) {
       const key = chunkKey(cx, cy, cz);
@@ -234,7 +234,7 @@ export class Meshes {
       );
   }
 
-  dropChunk(layer: LayerId, key: number) {
+  private dropChunk(layer: LayerId, key: number) {
     this.want[layer].delete(key);
     // 已經算好、還在待送區的也拿掉：同一個事件裡同時有「新增 key」和「移除 key」時，前端先移除再新增，會留下這一塊
     const ob = this.outbox[layer];
@@ -249,7 +249,7 @@ export class Meshes {
     }
   }
 
-  queueFlush(layer: LayerId) {
+  private queueFlush(layer: LayerId) {
     if (this.outbox[layer].chunks.length >= EVENT_CHUNKS) this.flush(layer);
     if (this.flushQueued) return;
     this.flushQueued = true;
@@ -259,7 +259,7 @@ export class Meshes {
     }, 0);
   }
 
-  flush(layer: LayerId) {
+  private flush(layer: LayerId) {
     const o = this.outbox[layer];
     const final = this.want[layer].size === 0;
     if (!o.chunks.length && !o.removed.length && !(final && this.needFinal[layer])) return;
@@ -273,7 +273,7 @@ export class Meshes {
   }
 
   /** 準備一個網格塊的輸入（輪到它時才做：讀的是最新提交的資料）。 */
-  prepChunk(layer: LayerId, n: number, cx: number, cy: number, cz: number, key: number) {
+  private prepChunk(layer: LayerId, n: number, cx: number, cy: number, cz: number, key: number) {
     const t = this.table(layer);
     if (layer === 'selection' && !this.d.selIds().size) return null;
     // 外擴 1 格裡沒有選到的格子：選取圖層一定是空的，不讀格子

@@ -22,7 +22,7 @@ export interface VerifierDeps {
 export class Verifier {
   /** 名牌對答案（plan v26 W3）：閒置計時器、驗過的版本、是否正在驗、最近一步的操作（不一致時印出來）。 */
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  verifiedVersion = -1;
+  private verifiedVersion = -1;
   private verifying = false;
   private lastOp = '';
 
@@ -57,6 +57,11 @@ export class Verifier {
     this.d.repaired();
     if (!again.ok) console.error(`名牌自動修正後仍不一致：版本 ${v}；${again.detail}`);
     this.d.emit({ event: 'structCheck', version: v, ok: again.ok, detail: again.ok ? `已自動修正（${detail}）` : `自動修正後仍不一致：${again.detail}` });
+  }
+
+  /** 載入新檔案：之前驗過的版本不算數。 */
+  reset() {
+    this.verifiedVersion = -1;
   }
 
   async maybeVerify() {

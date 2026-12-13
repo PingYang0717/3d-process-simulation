@@ -1,5 +1,5 @@
 // 磚內整排同材質的摘要（plan v25 工作包 3）：一般磚、軸 a、磚內的排 (lu, lw)：沿 a 的 16 格材質都相同＝1。
-// 每軸 256 位元（8 個 Uint32），三軸共 24 個 Uint32；位元編號：軸 a 的第 lw*16+lu 位（lu、lw 同 rows.ts 的 lidx）。
+// 每軸 256 位元（8 個 Uint32），三軸共 24 個 Uint32；位元編號：軸 a 的第 lw*16+lu 位（lu、lw 同 axis.ts 的 lidx）。
 // 池裡的槽位提交後內容不會再變，所以以槽位為 key 快取；槽位被回收時清掉。
 import type { Pool } from '../store/pool';
 

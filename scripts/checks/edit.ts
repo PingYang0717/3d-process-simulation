@@ -1,7 +1,9 @@
 // check edit（plan v25 工作包 1.3）：固定案例的指紋；預覽拖來拖去再提交＝直接 apply；每一步不變量；重播相同。
 import { checkInvariants } from '../../src/core/history/history';
 import { computeRowMask, rowUniform } from '../../src/core/edit/rowmask';
-import { type CpArena, type WalkOut, batchStats, posA, walk, writeShift } from '../../src/core/edit/rows';
+import { posA } from '../../src/core/edit/axis';
+import { batchStats } from '../../src/core/edit/batch';
+import { type CpArena, type WalkOut, walk, writeShift } from '../../src/core/edit/walk';
 import { flags } from '../../src/core/flags';
 import { shiftSeg } from '../ref/shiftSeg';
 import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';

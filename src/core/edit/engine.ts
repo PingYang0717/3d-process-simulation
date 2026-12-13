@@ -1,10 +1,12 @@
 // 推拉引擎（plan v24 §3.5）：一格一格做；每一格對每個選到的結構依序做，任何一個做不到就整格 rollback 並停下。
-// 平移一格＝前面那一面外推一格＋後面那一面內縮一格。規則見 rows.ts。
+// 平移一格＝前面那一面外推一格＋後面那一面內縮一格。規則見 unit.ts、batch.ts。
 import type { Structures } from '../struct/graph';
 import { type Block, type Progress, type Vec3, BS, axisOf, bkeyVec } from '../types';
 import { brickAt } from '../store/table';
 import { flags } from '../flags';
-import { GONE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1, translateK } from './rows';
+import { pushK, translateK } from './batch';
+import { pushCuts, releaseRows, rowClock } from './cuts';
+import { GONE, grow1, shrink1 } from './unit';
 import type { Overlay } from './overlay';
 
 export interface MoveOp {
@@ -59,7 +61,7 @@ export interface EngineReport {
 
 /**
  * 從第 from 格做到第 |n| 格。每一段之前 checkpoint（逐格時一段＝一格）；onLevel(cp, done)：第 cp 層＝做完 done 格的樣子。
- * 單選的外推／內縮／平移而且 flags.batch：一段可以是好幾格（plan v26 W4，rows.ts 的 pushK、translateK）。
+ * 單選的外推／內縮／平移而且 flags.batch：一段可以是好幾格（plan v26 W4，batch.ts 的 pushK、translateK）。
  * 每 8 毫秒讓出一次（取消與唯讀查詢可以進來）：每一段之間，以及規則做到一半（plan v25 工作包 5.1）。
  * 做到一半被取消：預覽由 PreviewSession.abort 回到這一段之前；非預覽整個暫存層丟掉。
  */

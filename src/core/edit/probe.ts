@@ -2,7 +2,8 @@
 import type { Doc } from '../doc';
 import { type Vec3, B, BS, axisOf, bkeyVec } from '../types';
 import { Overlay } from './overlay';
-import { posA, pushCuts, releaseRows, rowKey } from './rows';
+import { posA, rowKey } from './axis';
+import { pushCuts, releaseRows } from './cuts';
 import { runSync, tagSelection } from './engine';
 
 export interface ProbeQuery {

@@ -1,5 +1,5 @@
 // 切面（plan v24 §3.8）：一張切面的材質、是否選到、是否與原始不同。可以要求讀「磚表加預覽的暫存層」。
-import type { Overlay } from '../edit/overlay';
+import type { OverlayView } from '../store/overlayView';
 import type { Pool } from '../store/pool';
 import { type BrickTable, readBox } from '../store/table';
 import type { Structures } from '../struct/graph';
@@ -16,8 +16,9 @@ export interface SliceData {
   diff: Uint8Array;
 }
 
+/** 畫面未使用；check threads 與指紋在用（plan v27 第 12 節，這一輪保留）。 */
 export function slice(
-  src: { pool: Pool; table: BrickTable; base: BrickTable; st: Structures; ov?: Overlay | null },
+  src: { pool: Pool; table: BrickTable; base: BrickTable; st: Structures; ov?: OverlayView | null },
   axis: 0 | 1 | 2,
   at: number,
   area: Box,

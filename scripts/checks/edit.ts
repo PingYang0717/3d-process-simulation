@@ -1,7 +1,8 @@
 // check edit（plan v25 工作包 1.3）：固定案例的指紋；預覽拖來拖去再提交＝直接 apply；每一步不變量；重播相同。
 import { checkInvariants } from '../../src/core/history/history';
 import { computeRowMask, rowUniform } from '../../src/core/edit/rowmask';
-import { type CpArena, type WalkOut, BATCH, batchStats, posA, walk, writeShift } from '../../src/core/edit/rows';
+import { type CpArena, type WalkOut, batchStats, posA, walk, writeShift } from '../../src/core/edit/rows';
+import { flags } from '../../src/core/flags';
 import { shiftSeg } from '../ref/shiftSeg';
 import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';
 import { PreviewSession } from '../../src/core/edit/session';
@@ -241,7 +242,7 @@ function batchDouble(name: string, model: Model, seed: number, steps: number) {
   let bad = '';
   let cells = 0;
   const b0 = { ...batchStats };
-  const on0 = BATCH.on;
+  const on0 = flags.batch;
   const t0 = performance.now();
   try {
     for (let s = 1; s <= steps && !bad; s++) {
@@ -257,10 +258,10 @@ function batchDouble(name: string, model: Model, seed: number, steps: number) {
       seen.add(`${axisOf(dir)}:${kind}${kind === 'push' ? (n > 0 ? '+' : '-') : ''}:${keys.length > 1 ? 'm' : '1'}`);
       const A = doc.overlay(keys);
       const B = doc.overlay(keys);
-      BATCH.on = false;
+      flags.batch = false;
       const ra = runSync(runOp(A.ov, op, A.tags, A.tags.map(() => true)));
-      BATCH.on = true;
-      BATCH.assert = true;
+      flags.batch = true;
+      flags.batchAssert = true;
       let rb = { done: 0, stop: null as Block | null };
       try {
         rb = runSync(runOp(B.ov, op, B.tags, B.tags.map(() => true)));
@@ -268,7 +269,7 @@ function batchDouble(name: string, model: Model, seed: number, steps: number) {
         bad = `第 ${s} 步 ${JSON.stringify(op)}：${(e as Error).message}`;
         break;
       } finally {
-        BATCH.assert = false;
+        flags.batchAssert = false;
       }
       cells += rb.done;
       const d = ra.done !== rb.done || JSON.stringify(ra.stop) !== JSON.stringify(rb.stop) ? `做到 ${ra.done}／${rb.done} 格、stop ${JSON.stringify(ra.stop)}／${JSON.stringify(rb.stop)}` : sameContent(A.ov, B.ov);
@@ -276,8 +277,8 @@ function batchDouble(name: string, model: Model, seed: number, steps: number) {
       if (!bad && rb.done) doc.commit(B.ov, op, rb.done, blockKey(doc.st, B.ov, rb.stop), B.ids);
     }
   } finally {
-    BATCH.on = on0;
-    BATCH.assert = false;
+    flags.batch = on0;
+    flags.batchAssert = false;
   }
   const segs = batchStats.segs - b0.segs;
   const bsteps = batchStats.steps - b0.steps;
@@ -301,7 +302,7 @@ function batchPreview() {
     const b = loadDoc({ demo: 1, scale: 1 });
     const key = a.st.list().find((c) => c.mat === mat)!.key;
     const sg = Math.sign(far);
-    BATCH.assert = true;
+    flags.batchAssert = true;
     try {
       const ps = new PreviewSession(a, { keys: [key], kind, dir: [...dir] as Vec3 });
       runSync(ps.to(far));
@@ -311,7 +312,7 @@ function batchPreview() {
     } catch (e) {
       bad = `${name}：${(e as Error).message}`;
     } finally {
-      BATCH.assert = false;
+      flags.batchAssert = false;
     }
     b.apply({ kind, keys: [key], dir: [...dir] as Vec3, n: 6 * sg });
     const d = diffPrints(prints(a, null, true), prints(b, null, true));

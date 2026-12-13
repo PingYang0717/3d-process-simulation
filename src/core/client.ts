@@ -6,7 +6,6 @@ import type { PickHit } from './mesh/pick';
 import type { SliceData } from './mesh/slice';
 import type { FaceHandle } from './mesh/handles';
 import type { ProbeResult } from './edit/probe';
-import type { StructureChange } from './history/diff';
 import type { ExportRequest, ExportResult } from './io/export';
 import type { Block, Box, Comp, PushOp, Vec3 } from './types';
 import {
@@ -28,7 +27,7 @@ import {
 } from './worker/protocol';
 import { type Port, webPort } from './worker/transport';
 
-export type { PickHit, SliceData, FaceHandle, ProbeResult, StructureChange, StepReply, PreviewReply, LoadInfo, MeshesEvent, StateEvent, SummaryEvent, StructsEvent };
+export type { PickHit, SliceData, FaceHandle, ProbeResult, StepReply, PreviewReply, LoadInfo, MeshesEvent, StateEvent, SummaryEvent, StructsEvent };
 
 /** state 事件（前端座標）：origin＝視窗起點（核心座標）；shift＝起點這次移動了多少（前端座標要加上它，畫面才不會跳）。 */
 export interface ClientState extends StateEvent {
@@ -243,6 +242,7 @@ export class VoxelClient {
     return hits.map((h) => ({ ...h, cell: this.toFront(h.cell) }));
   }
 
+  /** 畫面未使用；check threads 在用（plan v27 第 12 節，這一輪保留）。 */
   async slice(q: { book: 'base' | 'cur'; axis: 0 | 1 | 2; at: number; preview?: boolean }): Promise<SliceData> {
     const at = q.at + this.origin[q.axis];
     const s = await this.latestCall<SliceData>(`slice${q.axis}`, 'slice', { ...q, at });
@@ -252,10 +252,6 @@ export class VoxelClient {
   async handles(key: string, anchor: Vec3): Promise<FaceHandle[]> {
     const hs = await this.call<FaceHandle[]>('handles', { key, anchor: this.toCore(anchor) });
     return hs.map((h) => ({ ...h, pos: this.toFront(h.pos) }));
-  }
-
-  structAt(p: Vec3): Promise<string | null> {
-    return this.call('structAt', { p: this.toCore(p) });
   }
 
   probe(q: { keys: string[]; kind: 'push' | 'translate'; dir?: Vec3 }): Promise<ProbeResult> {
@@ -317,11 +313,6 @@ export class VoxelClient {
   }
   async reset() {
     return this.stepOut(await this.call<StepReply>('reset'));
-  }
-
-  async changes(): Promise<StructureChange[]> {
-    const cs = await this.call<StructureChange[]>('changes');
-    return cs.map((c) => ({ ...c, cur: c.cur && this.compOut(c.cur), orig: c.orig && this.compOut(c.orig) }));
   }
 
   /** 匯出（擁有者逐層讀磚，回一串片段；這裡接成 Blob，不在主執行緒組大陣列）。 */

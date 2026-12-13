@@ -45,4 +45,19 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // 分層：struct、mesh 不得依賴 edit（共用的型別放 core/types.ts 或 core/store/）
+    files: ['src/core/struct/**', 'src/core/mesh/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            { regex: '(^|/)(pages|ui)(/|$)', message: 'src/core/ 不得 import src/pages/ 或 src/ui/' },
+            { regex: '(^|/)edit(/|$)', message: 'src/core/struct/、src/core/mesh/ 不得 import edit/；共用的型別放 core/types.ts 或 core/store/' },
+          ],
+        },
+      ],
+    },
+  },
 );

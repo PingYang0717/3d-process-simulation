@@ -3,7 +3,7 @@
 import type { Pool } from '../store/pool';
 import { type BrickTable, brickAt, readBox } from '../store/table';
 import { type Structures, fragId } from '../struct/graph';
-import type { Overlay } from '../edit/overlay';
+import type { OverlayView } from '../store/overlayView';
 import { type Box, type Vec3, AIR, B, bkey, bkeyVec } from '../types';
 import { type ChunkMesh, chunkKey, greedyChunk } from './greedy';
 
@@ -38,7 +38,7 @@ export function chunkTableCells(t: BrickTable, n: number, cx: number, cy: number
 }
 
 /** 暫存層的一個範圍（寫過的磚讀暫存層，其他讀磚表）。 */
-export function overlayBox(ov: Overlay, box: Box, out?: Uint8Array): Uint8Array {
+export function overlayBox(ov: OverlayView, box: Box, out?: Uint8Array): Uint8Array {
   const o = readBox(ov.pool, ov.base, box, out);
   const W = box.x1 - box.x0 + 1;
   const H = box.y1 - box.y0 + 1;
@@ -66,7 +66,7 @@ let matBuf = new Uint8Array(0);
 /** 一個網格塊的顯示碼（(n+2)³）。 */
 export function chunkCodes(
   layer: LayerId,
-  src: { pool: Pool; table: BrickTable; st: Structures; ov?: Overlay | null },
+  src: { pool: Pool; table: BrickTable; st: Structures; ov?: OverlayView | null },
   view: ViewSpec,
   n: number,
   cx: number,
@@ -198,7 +198,7 @@ export function mainCodes(pool: Pick<Pool, 'data'>, t: BrickTable, hid: Uint8Arr
  * 或兩塊都是同一種整塊（表值相同），這一塊就一定沒有面。暫存層寫過的磚算一般磚。
  * 回傳 3 × (n+1) × nb × nb 個旗標（1＝要看）。
  */
-export function candidateTiles(t: BrickTable, n: number, cx: number, cy: number, cz: number, ov?: Overlay | null, out?: Uint8Array): Uint8Array {
+export function candidateTiles(t: BrickTable, n: number, cx: number, cy: number, cz: number, ov?: OverlayView | null, out?: Uint8Array): Uint8Array {
   const nb = n / B;
   const o = out ?? new Uint8Array(3 * (n + 1) * nb * nb);
   const org = [cx * n, cy * n, cz * n];

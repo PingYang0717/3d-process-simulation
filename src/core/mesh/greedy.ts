@@ -168,6 +168,3 @@ export function greedyChunk(codes: Uint16Array, n: number, key: number, origin: 
   }
   return { key, origin, quads, positions: qw.pos.slice(0, quads * 12), attrs: qw.att.slice(0, quads * 16), indices };
 }
-
-/** 一個網格塊的網格佔多少位元組。 */
-export const meshBytes = (m: ChunkMesh) => m.positions.byteLength + m.attrs.byteLength + m.indices.byteLength;

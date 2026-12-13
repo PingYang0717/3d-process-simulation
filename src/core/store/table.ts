@@ -1,5 +1,5 @@
 // 磚表（plan v24 §3.3）：不可變的值。每格 >= 0＝槽位；< 0＝整塊同材質（材質＝-v-1）。表外＝空氣。
-import { type Box, type Vec3, B, BMASK, BS, BSHIFT } from '../types';
+import { type Box, type Vec3, B, BMASK, BSHIFT } from '../types';
 import type { Pool } from './pool';
 
 export interface BrickTable {
@@ -12,11 +12,6 @@ export interface BrickTable {
 
 export const AIR_CODE = -1;
 export const uniformCode = (m: number) => -m - 1;
-export const uniformMat = (code: number) => -code - 1;
-
-export function emptyTable(): BrickTable {
-  return { origin: [0, 0, 0], size: [0, 0, 0], cells: new Int32Array(0) };
-}
 
 /** 表外回 -1（空氣）。 */
 export function brickAt(t: BrickTable, bx: number, by: number, bz: number): number {
@@ -107,18 +102,6 @@ export function contentBox(t: BrickTable): Box | null {
   if (x1 < 0) return null;
   const [ox, oy, oz] = t.origin;
   return { x0: (x0 + ox) * B, y0: (y0 + oy) * B, z0: (z0 + oz) * B, x1: (x1 + ox + 1) * B - 1, y1: (y1 + oy + 1) * B - 1, z1: (z1 + oz + 1) * B - 1 };
-}
-
-/** 磚的內容（整塊同材質的磚填成同一值）。 */
-export function brickData(p: Pool, code: number, out?: Uint8Array): Uint8Array {
-  if (code >= 0) {
-    if (!out) return p.data(code);
-    out.set(p.data(code));
-    return out;
-  }
-  const o = out ?? new Uint8Array(BS);
-  o.fill(-code - 1);
-  return o;
 }
 
 /** 每一塊磚：fn(磚座標, 值)。 */

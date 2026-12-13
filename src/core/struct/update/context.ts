@@ -5,7 +5,7 @@ import type { BrickTable } from '../../store/table';
 import { type Box, bkey } from '../../types';
 import { type MoveHint, type SInfo, type Structures, UnionFind, fragId } from '../graph';
 import type { SlotLabels } from '../local';
-import type { Progress } from '../../edit/engine';
+import type { Progress } from '../../types';
 
 export interface FragRec {
   id: number;
@@ -40,12 +40,6 @@ export interface Cls {
 }
 
 export const updateStats = { changedCells: 0, frags: 0, voteCells: 0, votePairs: 0, ms: 0, phases: {} as Record<string, number> };
-
-/**
- * 平移的投票（plan v25 工作包 6.1）：pairs＝每塊來源磚和它位移後落到的（最多 2 塊）目標磚成對計數；
- * false＝原本的逐格路徑（測試對照用）。onVotes：測試用，拿到傳給 nameByVotes 的 votes 陣列。
- */
-export const voteConfig: { pairs: boolean; onVotes: ((votes: [number, number, number][]) => void) | null } = { pairs: true, onVotes: null };
 
 /** 讓出的間隔（plan v25 工作包 5.2）：各階段之間，以及階段 1、4、6 的磚迴圈每 64 塊磚檢查一次。 */
 export const YIELD_MS = 8;

@@ -9,7 +9,7 @@
 //   編號：含 intact 的類用其中最小的舊編號；其他 intact 與 lost 空出來的編號由小到大給只有新片段的類；最後把尾巴搬進空位。
 import type { BrickChange } from '../store/txn';
 import type { BrickTable } from '../store/table';
-import type { Progress } from '../edit/engine';
+import type { Progress } from '../types';
 import type { MoveHint, StructPatch, Structures } from './graph';
 import { buildNodes, findTouched } from './update/affected';
 import { buildClasses } from './update/classes';
@@ -21,7 +21,7 @@ import { scanChanged } from './update/pairs';
 import { castVotes, nameClasses } from './update/votes';
 
 
-export { updateStats, voteConfig } from './update/context';
+export { updateStats } from './update/context';
 
 /**
  * 一步之後的名牌更新（產生器：中途讓出，cancellable: false）。回傳 patch，還沒套用（由 PendingCommit.finish 套用）。

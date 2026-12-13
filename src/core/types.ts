@@ -37,17 +37,6 @@ export const bkeyVec = (k: number): Vec3 => [bkeyX(k), bkeyY(k), bkeyZ(k)];
 export const scanKey = (x: number, y: number, z: number) => ((z + 32768) * 65536 + (y + 32768)) * 65536 + (x + 32768);
 export const scanKeyVec = (k: number): Vec3 => [(k % 65536) - 32768, (Math.floor(k / 65536) % 65536) - 32768, Math.floor(k / 4294967296) - 32768];
 
-export const boxOf = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): Box => ({ x0, y0, z0, x1, y1, z1 });
-export const emptyBox = (): Box => ({ x0: Infinity, y0: Infinity, z0: Infinity, x1: -Infinity, y1: -Infinity, z1: -Infinity });
-export const isEmptyBox = (b: Box) => b.x0 > b.x1;
-export function growBox(b: Box, x: number, y: number, z: number) {
-  if (x < b.x0) b.x0 = x;
-  if (x > b.x1) b.x1 = x;
-  if (y < b.y0) b.y0 = y;
-  if (y > b.y1) b.y1 = y;
-  if (z < b.z0) b.z0 = z;
-  if (z > b.z1) b.z1 = z;
-}
 export function unionInto(b: Box, o: Box) {
   if (o.x0 < b.x0) b.x0 = o.x0;
   if (o.x1 > b.x1) b.x1 = o.x1;
@@ -56,10 +45,6 @@ export function unionInto(b: Box, o: Box) {
   if (o.z0 < b.z0) b.z0 = o.z0;
   if (o.z1 > b.z1) b.z1 = o.z1;
 }
-export const unionBox = (a: Box | null, b: Box | null): Box | null => (!a ? (b ? { ...b } : null) : !b ? { ...a } : { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), z0: Math.min(a.z0, b.z0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1), z1: Math.max(a.z1, b.z1) });
-export const intersects = (a: Box, b: Box) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1 && a.z0 <= b.z1 && b.z0 <= a.z1;
-export const expandBox = (b: Box, n: number): Box => ({ x0: b.x0 - n, y0: b.y0 - n, z0: b.z0 - n, x1: b.x1 + n, y1: b.y1 + n, z1: b.z1 + n });
-export const boxVolume = (b: Box | null) => (b ? (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1) * (b.z1 - b.z0 + 1) : 0);
 export const sameBox = (a: Box | null, b: Box | null) => a === b || (!!a && !!b && a.x0 === b.x0 && a.x1 === b.x1 && a.y0 === b.y0 && a.y1 === b.y1 && a.z0 === b.z0 && a.z1 === b.z1);
 /** 外框在某一軸的下界、上界。 */
 export const lo = (b: Box, a: number) => (a === 0 ? b.x0 : a === 1 ? b.y0 : b.z0);
@@ -87,3 +72,11 @@ export interface Block {
 }
 
 export const axisOf = (d: Vec3) => (d[0] ? 0 : d[1] ? 1 : 2);
+
+/** 長工作的進度（產生器 yield 出來；擁有者轉成進度訊息）。 */
+export interface Progress {
+  phase: string;
+  done: number;
+  total: number;
+  cancellable: boolean;
+}

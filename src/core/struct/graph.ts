@@ -16,8 +16,6 @@ export interface SInfo {
 }
 
 export const fragId = (bk: number, fi: number) => bk * 4096 + fi;
-export const fragBrick = (f: number) => Math.floor(f / 4096);
-export const fragLocal = (f: number) => f % 4096;
 
 /** 一步之後名牌的變化（復原／重做用）：受影響的結構換掉前後的樣子、片段歸屬、清單順序。 */
 export interface StructPatch {
@@ -37,9 +35,6 @@ export interface MoveHint {
   ids: Set<number>;
   shift: Vec3;
 }
-
-/** 名稱延續的各階段計時（bench 用）。 */
-export const structStats = { frags: 0, cells: 0, ms: 0 };
 
 export class Structures {
   byId = new Map<number, SInfo>();

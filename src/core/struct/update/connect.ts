@@ -1,5 +1,5 @@
 // 階段 4：相連。active 的磚和六個鄰居貼著的面，貼面比對（graph.ts 的 joinFace）接起來的節點併成一團。
-import type { Progress } from '../../edit/engine';
+import type { Progress } from '../../types';
 import { brickAt } from '../../store/table';
 import { bkey, bkeyVec } from '../../types';
 import { UnionFind } from '../graph';

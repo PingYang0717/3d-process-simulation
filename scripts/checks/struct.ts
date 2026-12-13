@@ -2,7 +2,9 @@
 // （每個結構的片段集合、mat、count、bbox 相同；名字不比，名字有延續規則）。
 import type { Doc } from '../../src/core/doc';
 import { fragId } from '../../src/core/struct/graph';
-import { STRUCT_VERIFY, verifySteps } from '../../src/core/struct/verify';
+import { flags } from '../../src/core/flags';
+import { testHooks } from '../../src/core/testHooks';
+import { verifySteps } from '../../src/core/struct/verify';
 import { Owner } from '../../src/core/worker/owner';
 import { InlinePool } from '../../src/core/worker/pool';
 import { inlinePair } from '../../src/core/worker/transport';
@@ -13,7 +15,7 @@ import { type Action, type Model, DIRS, act, loadDoc, randomAction } from './cas
 import { readBox } from '../../src/core/store/table';
 import { isPending } from '../../src/core/doc';
 import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';
-import { updateStats, updateStructures, voteConfig } from '../../src/core/struct/update';
+import { updateStats, updateStructures } from '../../src/core/struct/update';
 import type { Vec3 } from '../../src/core/types';
 import { eqBytes, ok, pass, rng, section } from './util';
 
@@ -71,9 +73,9 @@ export async function run() {
 /** 擁有者接線（同一條執行緒、InlinePool）：弄壞 → 閒置對答案 → structCheck 不一致 → 自動修正 → structCheck ok；選取的 key 留著、結構清單整份重送。 */
 async function ownerRepairCheck() {
   section('struct：擁有者自動修正（plan v26 W3）');
-  const saved = { ...STRUCT_VERIFY };
-  STRUCT_VERIFY.on = true;
-  STRUCT_VERIFY.idleMs = 50;
+  const saved = { structVerify: flags.structVerify, structVerifyIdleMs: flags.structVerifyIdleMs };
+  flags.structVerify = true;
+  flags.structVerifyIdleMs = 50;
   const [cp, op] = inlinePair();
   const owner = new Owner(op, { shared: false, makePool: (slots) => new InlinePool(slots) });
   op.post({ ready: { shared: false, helpers: 0 } });
@@ -118,7 +120,7 @@ async function ownerRepairCheck() {
     )
       pass(`弄壞後閒置對答案：收到不一致（${bad.detail}）→ 自動修正 → 收到 ok；結構清單整份重送，選取的 ${key} 留著`);
   } finally {
-    Object.assign(STRUCT_VERIFY, saved);
+    Object.assign(flags, saved);
     c.dispose();
   }
 }
@@ -285,16 +287,16 @@ function voteCheck(name: string, model: Model, seed: number, steps: number) {
       const nid = doc.st.nextId;
       const got: string[] = [];
       for (const p of [true, false]) {
-        voteConfig.pairs = p;
-        voteConfig.onVotes = (v) => got.push(JSON.stringify(v));
+        flags.votePairs = p;
+        testHooks.onVotes = (v) => got.push(JSON.stringify(v));
         doc.st.keySeq = seq;
         doc.st.nextId = nid;
         runSync(updateStructures(doc.st, doc.cur, pc.table, pc.changes, move));
         if (p) pairs += updateStats.votePairs;
         else cells += updateStats.voteCells;
       }
-      voteConfig.pairs = true;
-      voteConfig.onVotes = null;
+      flags.votePairs = true;
+      testHooks.onVotes = null;
       doc.st.keySeq = seq;
       doc.st.nextId = nid;
       if (got.length !== 2 || got[0] !== got[1]) bad = `第 ${s} 步 ${JSON.stringify(op)}：votes 不同（${got.length} 次）`;
@@ -304,8 +306,8 @@ function voteCheck(name: string, model: Model, seed: number, steps: number) {
       if (!bad && d) bad = `第 ${s} 步之後分組：${d}`;
     }
   } finally {
-    voteConfig.pairs = true;
-    voteConfig.onVotes = null;
+    flags.votePairs = true;
+    testHooks.onVotes = null;
   }
   if (ok(!bad, `${name}：${bad}`)) pass(`${n} 步平移（含多選），votes 陣列完全相同（成對 ${pairs.toLocaleString()} 票、逐格 ${cells.toLocaleString()} 格；${((performance.now() - t) / 1000).toFixed(1)} s）`);
 }

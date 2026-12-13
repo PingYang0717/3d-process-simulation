@@ -1,8 +1,8 @@
 // 預覽工作階段（plan v24 §3.6）：按下箭頭建立一個暫存層並留著；拖到第 n 格只多做差的那幾格，往回拖就 rollback 到那一格。
 // 放開時把暫存層直接提交（不重算）。版本號改變時作廢。
 import type { Doc, PendingCommit, StepResult } from '../doc';
-import { type Block, type Vec3 } from '../types';
-import { type MoveOp, type Progress, blockKey, runOp } from './engine';
+import { type Block, type Progress, type Vec3 } from '../types';
+import { type MoveOp, blockKey, runOp } from './engine';
 import type { Overlay } from './overlay';
 
 export interface PreviewQuery {

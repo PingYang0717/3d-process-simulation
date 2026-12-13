@@ -1,13 +1,15 @@
 // 階段 6：投票。每個結果結構（類）收到舊結構投來的票，之後依票數決定名字與 key（names.ts 的 nameByVotes）。
 // intact 結構把全部格數投給自己那一類；lost 結構的每一格（平移的照位移）落在哪一類就投哪一類。
-import type { Progress } from '../../edit/engine';
+import type { Progress } from '../../types';
 import { brickAt } from '../../store/table';
 import { B, BS, bkey, bkeyVec, scanKey } from '../../types';
 import { firstKey, fragId } from '../graph';
 import { nameByVotes } from '../names';
 import { classOfNode } from './classes';
 import { nodeOfNew } from './affected';
-import { type UpdateCtx, TICK, due, updateStats, voteConfig } from './context';
+import { flags } from '../../flags';
+import { testHooks } from '../../testHooks';
+import { type UpdateCtx, TICK, due, updateStats } from './context';
 
 type Loc = Uint8Array | Uint16Array | null;
 
@@ -40,7 +42,7 @@ export function* castVotes(c: UpdateCtx): Generator<Progress, void> {
   for (const [ci, cl] of classes.entries()) for (const k of cl.gs) c.votes.push([ci, prevIndex.get(k)!, st.byId.get(k)!.comp.count]);
   const shift = c.move?.shift ?? [0, 0, 0];
   const nz = (shift[0] ? 1 : 0) + (shift[1] ? 1 : 0) + (shift[2] ? 1 : 0);
-  const vs: VoteState = { lv: new Map(), nOld: c.prevOrder.length, voteCells: 0, votePairs: 0, clsCache: new Map(), shift, pairs: voteConfig.pairs && nz === 1, ax: shift[0] ? 0 : shift[1] ? 1 : 2 };
+  const vs: VoteState = { lv: new Map(), nOld: c.prevOrder.length, voteCells: 0, votePairs: 0, clsCache: new Map(), shift, pairs: flags.votePairs && nz === 1, ax: shift[0] ? 0 : shift[1] ? 1 : 2 };
   yield* voteUnchanged(c, vs);
   yield* voteChanged(c, vs);
   yield* voteMoved(c, vs);
@@ -48,7 +50,7 @@ export function* castVotes(c: UpdateCtx): Generator<Progress, void> {
   updateStats.voteCells = vs.voteCells;
   const lostVotes = [...vs.lv.values()].sort((p, q) => p.first - q.first);
   for (const e of lostVotes) c.votes.push([e.c, e.o, e.n]);
-  voteConfig.onVotes?.(c.votes);
+  testHooks.onVotes?.(c.votes);
 }
 
 /** 依票數給每一類名字與 key（key 的流水號 st.keySeq 會往前走）。 */
@@ -206,7 +208,7 @@ function countTargets(oloc: Loc, want: Uint8Array, d: number, b0: number, lsh: n
   return cells;
 }
 
-/** 逐格的路徑（位移不只沿一個軸，或測試用的 voteConfig.pairs＝false）。 */
+/** 逐格的路徑（位移不只沿一個軸，或測試用的 flags.votePairs＝false）。 */
 function voteMovedCells(c: UpdateCtx, vs: VoteState, oi: number, bx: number, by: number, bz: number, oloc: Loc, want: Uint8Array) {
   const shift = vs.shift;
   let lastTb = NaN;

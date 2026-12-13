@@ -1,5 +1,5 @@
 // 階段 1：換掉的磚逐格看一次。改到的格子的外框 R；（舊片段, 新片段）這一對有幾格、第一格（之後的相連與投票都用這一對）。
-import { type Progress } from '../../edit/engine';
+import type { Progress } from '../../types';
 import { AIR, B, BS } from '../../types';
 import { scanPairs } from './scan';
 import { type UpdateCtx, TICK, due, oldOwner, updateStats } from './context';

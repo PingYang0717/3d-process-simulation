@@ -1,9 +1,10 @@
 // 推拉引擎（plan v24 §3.5）：一格一格做；每一格對每個選到的結構依序做，任何一個做不到就整格 rollback 並停下。
 // 平移一格＝前面那一面外推一格＋後面那一面內縮一格。規則見 rows.ts。
 import type { Structures } from '../struct/graph';
-import { type Block, type Vec3, BS, axisOf, bkeyVec } from '../types';
+import { type Block, type Progress, type Vec3, BS, axisOf, bkeyVec } from '../types';
 import { brickAt } from '../store/table';
-import { BATCH, GONE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1, translateK } from './rows';
+import { flags } from '../flags';
+import { GONE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1, translateK } from './rows';
 import type { Overlay } from './overlay';
 
 export interface MoveOp {
@@ -11,13 +12,6 @@ export interface MoveOp {
   keys: string[];
   dir: Vec3;
   n: number;
-}
-
-export interface Progress {
-  phase: string;
-  done: number;
-  total: number;
-  cancellable: boolean;
 }
 
 /** 選到的結構（keys 的順序）在暫存層裡的標記：第 k 個＝k+1。回傳有格子的標記與結構 id。 */
@@ -65,7 +59,7 @@ export interface EngineReport {
 
 /**
  * 從第 from 格做到第 |n| 格。每一段之前 checkpoint（逐格時一段＝一格）；onLevel(cp, done)：第 cp 層＝做完 done 格的樣子。
- * 單選的外推／內縮／平移而且 BATCH.on：一段可以是好幾格（plan v26 W4，rows.ts 的 pushK、translateK）。
+ * 單選的外推／內縮／平移而且 flags.batch：一段可以是好幾格（plan v26 W4，rows.ts 的 pushK、translateK）。
  * 每 8 毫秒讓出一次（取消與唯讀查詢可以進來）：每一段之間，以及規則做到一半（plan v25 工作包 5.1）。
  * 做到一半被取消：預覽由 PreviewSession.abort 回到這一段之前；非預覽整個暫存層丟掉。
  */
@@ -76,7 +70,7 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
   rowClock.t = performance.now();
   const a = axisOf(op.dir);
   const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
-  const batch = BATCH.on && tags.length === 1;
+  const batch = flags.batch && tags.length === 1;
   while (done < steps && tags.length) {
     const cp = ov.checkpoint();
     onLevel?.(cp, done);
@@ -91,7 +85,7 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
         r = g.next();
       }
       k = r.value;
-      if (k && BATCH.assert) assertSegment(ov, op, tags, alive, a, s, k);
+      if (k && flags.batchAssert) assertSegment(ov, op, tags, alive, a, s, k);
     }
     if (!k) {
       const aliveBefore = alive.slice();
@@ -121,7 +115,7 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
 }
 
 /**
- * 斷言模式（BATCH.assert）：剛做完的一段（k 格）和逐格路徑比。暫存層先記下這一段的結果，回到段起點，
+ * 斷言模式（flags.batchAssert）：剛做完的一段（k 格）和逐格路徑比。暫存層先記下這一段的結果，回到段起點，
  * 逐格做 k 格（每一格之前另外跑一次 pushCuts：排要和段的第一格移過的相同、F 相同），逐磚比內容、標記、外框。
  * 比完留著逐格的結果（相同）。不同就丟例外。
  */

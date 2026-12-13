@@ -8,10 +8,10 @@ import { type Scenario, type Step, disposeScenario, newScenario, pushStep, redo,
 import { type SInfo, type StructPatch, Structures } from './struct/graph';
 import { rebuildPatch } from './struct/repair';
 import { updateStats, updateStructures } from './struct/update';
-import { type MoveOp, type Progress, blockKey, runOp, runSync, tagSelection } from './edit/engine';
+import { type MoveOp, blockKey, runOp, runSync, tagSelection } from './edit/engine';
 import { Overlay } from './edit/overlay';
 import { RowMasks } from './edit/rowmask';
-import { type Block, type Box, type Vec3, BS, bkeyVec } from './types';
+import { type Block, type Box, type Progress, type Vec3, BS, bkeyVec } from './types';
 
 export interface StepResult {
   done: number;

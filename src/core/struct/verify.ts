@@ -10,15 +10,6 @@ export interface VerifyResult {
   detail: string;
 }
 
-/** 模組開關：瀏覽器（Worker）裡預設開；Node 的 check 與 bench 預設關（環境變數 VOXEL_STRUCT_VERIFY=1 打開）。 */
-const env = (globalThis as { process?: { env?: Record<string, string | undefined>; versions?: { node?: string } } }).process;
-export const STRUCT_VERIFY = {
-  on: env?.versions?.node ? env.env?.VOXEL_STRUCT_VERIFY === '1' : true,
-  /** 不一致時自動修正（原計畫 5.4）。 */
-  repair: true,
-  idleMs: Number(env?.env?.VOXEL_STRUCT_VERIFY_IDLE_MS ?? 2000),
-};
-
 export function* verifySteps(doc: Doc, yieldMs = 8): Generator<void, VerifyResult> {
   const fresh = Structures.view(doc.st);
   yield* fresh.buildSteps(doc.cur, yieldMs);

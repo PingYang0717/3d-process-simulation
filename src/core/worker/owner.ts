@@ -2,11 +2,13 @@
 // plan v25 工作包 5），讓出時處理取消與唯讀查詢（訊息處理函式只會在讓出時被叫到，所以唯讀查詢讀的一定是上一個已提交的版本）。
 // 交易提交之後的名牌更新也分段讓出，但不可取消；「套用名牌 → 歷史 → 發布」不讓出。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
 import { demoComplexVolume, demoVolume } from '../demo';
+import { flags } from '../flags';
+import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { type MoveOp, blockKey, runOp, runSync } from '../edit/engine';
 import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
-import { diffSummarySteps, structureChanges } from '../history/diff';
+import { diffSummarySteps } from '../history/diff';
 import { type LayerId, candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../mesh/faces';
 import { type ChunkMesh, chunkKey, chunkVec } from '../mesh/greedy';
 import { surfaceHandles } from '../mesh/handles';
@@ -18,7 +20,7 @@ import { assemble, type BuildBatch } from '../store/build';
 import type { BrickTable } from '../store/table';
 import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
-import { STRUCT_VERIFY, verifySteps } from '../struct/verify';
+import { verifySteps } from '../struct/verify';
 import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
@@ -54,15 +56,6 @@ const EVENT_CHUNKS = 32;
 const LABEL_BATCH = 128;
 /** 一步換掉的磚有這麼多塊還沒有磚內分群時，交給幫手（plan v25 工作包 6.2）。 */
 const LABEL_HELPERS_MIN = 512;
-
-const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
-/**
- * plan v26 W2：交易提交後，主圖層先用新磚表排網格（名牌還在背景算）；名牌算完、apply 回覆時不再重排這些網格塊。
- * 關掉時行為和之前相同。Node 對照可用環境變數 VOXEL_EARLY_MAIN=0 關掉。
- */
-export const EARLY_MAIN = { on: env.VOXEL_EARLY_MAIN !== '0' };
-/** 對照用：名牌更新跑到第幾個階段時丟例外（只丟一次；-1＝不丟）。Node 對照用環境變數 VOXEL_FAIL_STRUCTS_AT 設定。 */
-const testHooks = { failStructsAt: Number(env.VOXEL_FAIL_STRUCTS_AT ?? -1) };
 
 export interface OwnerOptions {
   shared: boolean;
@@ -188,14 +181,14 @@ export class Owner {
 
   // ---------------------------------------------------------------- 名牌對答案（plan v26 W3）
 
-  /** 最後一個寫入完成後重設：連續閒置 STRUCT_VERIFY.idleMs 才開始。 */
+  /** 最後一個寫入完成後重設：連續閒置 flags.structVerifyIdleMs 才開始。 */
   private armVerify() {
-    if (!STRUCT_VERIFY.on) return;
+    if (!flags.structVerify) return;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       void this.maybeVerify();
-    }, STRUCT_VERIFY.idleMs);
+    }, flags.structVerifyIdleMs);
   }
 
   private interrupted() {
@@ -235,7 +228,7 @@ export class Owner {
           this.verifiedVersion = v;
           if (!r.value.ok) console.error(`名牌對答案不一致：版本 ${v}；${r.value.detail}；最近一步 ${this.lastOp || '（載入）'}`);
           this.emit({ event: 'structCheck', version: v, ok: r.value.ok, detail: r.value.detail });
-          if (!r.value.ok && STRUCT_VERIFY.repair) this.repairStructs(v, r.value.detail);
+          if (!r.value.ok) this.repairStructs(v, r.value.detail);
           return;
         }
         await tick();
@@ -516,7 +509,7 @@ export class Owner {
    */
   private async finishCommit(id: number, pc: PendingCommit | StepResult): Promise<StepResult> {
     if (!isPending(pc)) return pc;
-    if (this.view.book === 'cur' && EARLY_MAIN.on && pc.changes.length) {
+    if (this.view.book === 'cur' && flags.earlyMain && pc.changes.length) {
       // 主圖層的網格不看名牌：現在就用新磚表排；選取圖層會看名牌，碰到的網格塊先拿掉，回覆時再排
       const chunks = this.planner.afterStep(pc.changes.map((c) => ({ brick: c.brick, before: 0, after: 0 })));
       const keys = new Set(chunks.map(([x, y, z]) => chunkKey(x, y, z)));
@@ -892,12 +885,6 @@ export class Owner {
         const id = doc.st.idOfKey(p.key as string);
         return id < 0 ? [] : surfaceHandles(doc.st, doc.cur, id, p.anchor as Vec3);
       }
-      case 'structAt': {
-        const [x, y, z] = p.p as Vec3;
-        return this.structsReady ? doc.st.keyAt(doc.cur, x, y, z) : null;
-      }
-      case 'changes':
-        return structureChanges(doc);
       case 'probe':
         return probe(doc, p as never);
       case 'inspect': {

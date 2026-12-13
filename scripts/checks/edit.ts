@@ -1,10 +1,11 @@
 // check edit（plan v25 工作包 1.3）：固定案例的指紋；預覽拖來拖去再提交＝直接 apply；每一步不變量；重播相同。
 import { checkInvariants } from '../../src/core/history/history';
 import { computeRowMask, rowUniform } from '../../src/core/edit/rowmask';
-import { ROW_CACHE, lastWalk, posA, resetChangePoints, rowCacheStats, shiftSeg, walk, writeShift } from '../../src/core/edit/rows';
+import { BATCH, ROW_CACHE, batchStats, lastWalk, posA, resetChangePoints, rowCacheStats, shiftSeg, walk, writeShift } from '../../src/core/edit/rows';
 import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';
 import { PreviewSession } from '../../src/core/edit/session';
-import { type Block, type Vec3, axisOf } from '../../src/core/types';
+import { type Block, type Vec3, axisOf, bkeyVec } from '../../src/core/types';
+import { brickAt } from '../../src/core/store/table';
 import type { Overlay } from '../../src/core/edit/overlay';
 import { type Action, type Model, DIRS, act, loadDoc, randomAction } from './cases';
 import { diffPrints, prints } from './fingerprint';
@@ -56,6 +57,9 @@ export function run(_args: string[]) {
   rowCacheDouble('簡單範例 ×1', { demo: 1, scale: 1 }, 808, 40);
   rowCacheDouble('複雜範例 ×1', { demo: 2, scale: 1 }, 909, 40);
   rowCachePreview();
+  batchDouble('簡單範例 ×1', { demo: 1, scale: 1 }, 1201, 60);
+  batchDouble('複雜範例 ×1', { demo: 2, scale: 1 }, 1302, 60);
+  batchPreview();
 }
 
 // ---------------------------------------------------------------- 工作包 3：整排同材質摘要
@@ -280,6 +284,122 @@ function rowCacheDouble(name: string, model: Model, seed: number, steps: number)
   ok(seen.size >= 12, `操作種類太少：${[...seen].join(' ')}`);
   ok(hits > 0, '排快取一次都沒命中');
   if (ok(!bad, `${name}：${bad}`)) pass(`${units} 格相同、斷言都成立（命中 ${hits.toLocaleString()} 排、沒命中 ${misses.toLocaleString()} 排；${seen.size} 種操作；${((performance.now() - t0) / 1000).toFixed(1)} s）`);
+}
+
+/** 兩個暫存層的內容相同（寫過的磚可以不同：只有一邊寫過的那塊要和底下的相同）、選取標記相同、外框相同。 */
+function sameContent(x: Overlay, y: Overlay): string {
+  const keys = new Set([...x.data.keys(), ...y.data.keys()]);
+  for (const k of keys) {
+    const a = x.data.get(k);
+    const b = y.data.get(k);
+    if (a && b) {
+      if (!eqBytes(a, b)) return `磚 ${k} 的材質不同`;
+      continue;
+    }
+    const d = (a ?? b)!;
+    const [bx, by, bz] = bkeyVec(k);
+    const c = brickAt(x.base, bx, by, bz);
+    const o = c >= 0 ? x.pool.data(c) : null;
+    for (let i = 0; i < d.length; i++) if ((o ? o[i] : -c - 1) !== d[i]) return `磚 ${k} 只有一邊寫過而且和原本不同`;
+  }
+  const tk = new Set([...x.tags.keys(), ...y.tags.keys()]);
+  for (const k of tk) {
+    const a = x.tags.get(k);
+    const b = y.tags.get(k);
+    for (let i = 0; i < 4096; i++) if ((a ? a[i] : 0) !== (b ? b[i] : 0)) return `磚 ${k} 的選取標記不同`;
+  }
+  if (JSON.stringify(x.bounds) !== JSON.stringify(y.bounds)) return `外框 ${JSON.stringify(x.bounds)} ≠ ${JSON.stringify(y.bounds)}`;
+  return '';
+}
+
+/**
+ * plan v26 W4：同一串操作在 BATCH 開（同時斷言模式）、關兩種設定下各跑一次，每個操作之後比對暫存層的內容、
+ * 選取標記、外框、done、stop。每步 1–12 格；三個軸、外推、內縮、平移、單選、多選都要出現。
+ */
+function batchDouble(name: string, model: Model, seed: number, steps: number) {
+  section(`edit：分段 開＝關（${name}，${steps} 步，每步 1–12 格；plan v26 W4）`);
+  const doc = loadDoc(model);
+  const R = rng(seed);
+  const seen = new Set<string>();
+  let bad = '';
+  let cells = 0;
+  const b0 = { ...batchStats };
+  const on0 = BATCH.on;
+  const t0 = performance.now();
+  try {
+    for (let s = 1; s <= steps && !bad; s++) {
+      const comps = doc.st.list().filter((c) => c.count > 30);
+      if (!comps.length) break;
+      const multi = R.next() < 0.2;
+      const keys = multi ? [...new Set([R.pick(comps).key, R.pick(comps).key, R.pick(comps).key])] : [R.pick(comps).key];
+      const dir = R.pick(DIRS);
+      const r = R.next();
+      const kind = r < 0.25 ? 'translate' : 'push';
+      const n = R.int(1, 12) * (kind === 'push' && r > 0.65 ? -1 : 1);
+      const op: MoveOp = { kind, keys, dir, n };
+      seen.add(`${axisOf(dir)}:${kind}${kind === 'push' ? (n > 0 ? '+' : '-') : ''}:${keys.length > 1 ? 'm' : '1'}`);
+      const A = doc.overlay(keys);
+      const B = doc.overlay(keys);
+      BATCH.on = false;
+      const ra = runSync(runOp(A.ov, op, A.tags, A.tags.map(() => true)));
+      BATCH.on = true;
+      BATCH.assert = true;
+      let rb = { done: 0, stop: null as Block | null };
+      try {
+        rb = runSync(runOp(B.ov, op, B.tags, B.tags.map(() => true)));
+      } catch (e) {
+        bad = `第 ${s} 步 ${JSON.stringify(op)}：${(e as Error).message}`;
+        break;
+      } finally {
+        BATCH.assert = false;
+      }
+      cells += rb.done;
+      const d = ra.done !== rb.done || JSON.stringify(ra.stop) !== JSON.stringify(rb.stop) ? `做到 ${ra.done}／${rb.done} 格、stop ${JSON.stringify(ra.stop)}／${JSON.stringify(rb.stop)}` : sameContent(A.ov, B.ov);
+      if (d) bad = `第 ${s} 步 ${JSON.stringify(op)}：${d}`;
+      if (!bad && rb.done) doc.commit(B.ov, op, rb.done, blockKey(doc.st, B.ov, rb.stop), B.ids);
+    }
+  } finally {
+    BATCH.on = on0;
+    BATCH.assert = false;
+  }
+  const segs = batchStats.segs - b0.segs;
+  const bsteps = batchStats.steps - b0.steps;
+  ok(seen.size >= 14, `操作種類太少：${[...seen].join(' ')}`);
+  ok(segs > 0 && bsteps > segs, `分段一次都沒有多於一格（${segs} 段 ${bsteps} 格）`);
+  if (ok(!bad, `${name}：${bad}`)) pass(`${cells} 格相同、斷言都成立（分段做了 ${segs} 段共 ${bsteps} 格、退回逐格 ${batchStats.fallback - b0.fallback} 次；${seen.size} 種操作；${((performance.now() - t0) / 1000).toFixed(1)} s）`);
+}
+
+/** plan v26 W4：BATCH 開（斷言模式）時預覽拖到 8、拖回 3、再到 6＝直接 6 格；外推與內縮。 */
+function batchPreview() {
+  section('edit：分段 預覽拖到 8、拖回 3、再到 6＝直接 6 格（plan v26 W4）');
+  let bad = '';
+  const cases = [
+    ['Poly 外推', 6, 8, [0, -1, 0]],
+    ['fin 側面外推', 3, 8, [1, 0, 0]],
+    ['fin 上面內縮', 3, -8, [0, -1, 0]],
+  ] as const;
+  for (const [name, mat, far, dir] of cases) {
+    const a = loadDoc({ demo: 1, scale: 1 });
+    const b = loadDoc({ demo: 1, scale: 1 });
+    const key = a.st.list().find((c) => c.mat === mat)!.key;
+    const sg = Math.sign(far);
+    BATCH.assert = true;
+    try {
+      const ps = new PreviewSession(a, { keys: [key], kind: 'push', dir: [...dir] as Vec3 });
+      runSync(ps.to(far));
+      runSync(ps.to(3 * sg));
+      runSync(ps.to(6 * sg));
+      ps.commit();
+    } catch (e) {
+      bad = `${name}：${(e as Error).message}`;
+    } finally {
+      BATCH.assert = false;
+    }
+    b.apply({ kind: 'push', keys: [key], dir: [...dir] as Vec3, n: 6 * sg });
+    const d = diffPrints(prints(a, null, true), prints(b, null, true));
+    if (!bad && d) bad = `${name}：${d}`;
+  }
+  if (ok(!bad, bad)) pass(`${cases.map((c) => c[0]).join('、')}：預覽拖到 8、拖回 3、再到 6，提交的指紋＝直接做 6 格`);
 }
 
 /** plan v25 工作包 8.4：PreviewSession 逐格拖到 8、拖回 3、再拖到 6＝直接做 6 格（排快取開、斷言模式）。 */

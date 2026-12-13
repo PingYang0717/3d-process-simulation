@@ -30,6 +30,8 @@ export interface Rows {
   /** 要動的排：結構的排在前（依 rowKey），旁邊跟著動的排在後（依找到的順序）。 */
   order: number[];
   nStruct: number;
+  /** 結構的排走過的非空材質（旁邊的排要跟著動的條件）。 */
+  F: Uint8Array;
 }
 
 export interface RowStats {
@@ -450,8 +452,12 @@ function* structCuts(ov: Overlay, id: number, a: number, s: number): Generator<v
 /** 沿 a 的內容範圍外一格（含）：走到這裡一定是空氣。 */
 const edges = (ov: Overlay, a: number) => [lo(ov.bounds, a) - 1, hi(ov.bounds, a) + 1];
 
-/** 這一步要動的每一排（舊核心的 pushCuts）。產生器：中途讓出。 */
-export function* pushCuts(ov: Overlay, id: number, a: number, s: number): Generator<void, Rows> {
+/**
+ * 這一步要動的每一排（舊核心的 pushCuts）。產生器：中途讓出。
+ * rec（plan v26 W4）：擴散每做一次「真的讀了格子的判斷」記 4 個數（從哪一排 r、檢查的排 nr、層 L、成功 1／失敗 0）；
+ * 因為 all 已經有 nr 而跳過的不記。null＝不記（路徑和之前相同）。
+ */
+export function* pushCuts(ov: Overlay, id: number, a: number, s: number, rec: number[] | null = null): Generator<void, Rows> {
   const cut = yield* structCuts(ov, id, a, s);
   const keys = [...cut.keys()].sort((p, q) => p - q);
   const all = new Map<number, number>();
@@ -491,11 +497,16 @@ export function* pushCuts(ov: Overlay, id: number, a: number, s: number): Genera
     const seeds = order.slice(0, nStruct);
     if (!uniform) seeds.sort((p, q) => s * (cut.get(q)! - cut.get(p)!) || p - q);
     const stack: number[] = [];
+    let from = 0;
     const visit = (u: number, w: number, L: number) => {
       const nr = rowKey(u, w);
       if (all.has(nr)) return;
       const m = getA(ov, a, L, u, w);
-      if (isEmpty(m) || !F[m] || tagA(ov, a, L, u, w) === id) return;
+      if (isEmpty(m) || !F[m] || tagA(ov, a, L, u, w) === id) {
+        if (rec) rec.push(from, nr, L, 0);
+        return;
+      }
+      if (rec) rec.push(from, nr, L, 1);
       all.set(nr, L);
       order.push(nr);
       stack.push(nr);
@@ -512,6 +523,7 @@ export function* pushCuts(ov: Overlay, id: number, a: number, s: number): Genera
         const L = all.get(r)!;
         const u = rowU(r);
         const w = rowW(r);
+        from = r;
         visit(u - 1, w, L);
         visit(u + 1, w, L);
         visit(u, w - 1, L);
@@ -521,7 +533,7 @@ export function* pushCuts(ov: Overlay, id: number, a: number, s: number): Genera
   }
   rowStats.rows += order.length;
   keepBuf(cb);
-  return { all, order, nStruct, wq, wa, wc, cb };
+  return { all, order, nStruct, wq, wa, wc, cb, F };
 }
 
 /**
@@ -657,4 +669,209 @@ function* shrink1Rows(ov: Overlay, id: number, a: number, s: number, rows: Rows)
   }
   if (rc) commitRowMap(rc, id, s, rm!, cb);
   return null;
+}
+
+// ---------------------------------------------------------------- plan v26 W4：推多格時分段一次算
+
+/**
+ * 模組開關（寫法同 ROW_CACHE）。on：單選的外推／內縮每一段一次算完；assert：每一段做完後用逐格路徑從段的起點
+ * 重做同樣格數，逐磚比對內容、標記、外框，並確認每一格的排都和段的第一格（移過）相同、F 相同（測試用，很慢）。
+ */
+export const BATCH = { on: true, assert: false };
+/** 統計（bench 用）：分段做了幾段、幾格；推算段長時多讀了幾格。 */
+export const batchStats = { segs: 0, steps: 0, reads: 0, fallback: 0 };
+
+/**
+ * 外推（grow）／內縮一格的規則，看成一條無限長的線（走排一定走到內容外框外一格，那一格一定是空氣）：
+ * - 外推：切口外插入一格切口的內容（材質與標記），切口外整段往外移一格。
+ * - 內縮：拿掉切口那一格，切口外整段往內移一格。
+ * 所以只要每一格的「要動的排」都是同一組、切口都照移動方向移一格，k 格可以一次寫：
+ * 外推＝切口外插入 k 格切口的內容；內縮＝拿掉切口往內的 k 格。
+ *
+ * 一組排是不是同一組，看擴散（visit）的每一筆判斷在第 t 格（t＝已經做完的格數）會不會改結果（原計畫 6.2）：
+ * 第 t 格同一個判斷讀的是 nr 那一排在 L + t·d 的格子（d＝外推 s、內縮 −s），內容可以從段起點的內容推出來。
+ * 結構的排本身：外推一定在（插入的是結構自己的格子）；內縮要切口往內第 t 格還是這個結構的格子。
+ * F 在段內不變：結構的排從切口外走到邊界看到的序列不變（外推只多了空氣、內縮只拿掉自己的格子）。
+ * 回傳段長 k（1..kMax）。讀格子都在段起點的暫存層上（還沒寫）。
+ */
+export function segmentLen(ov: Overlay, id: number, a: number, s: number, grow: boolean, rows: Rows, rec: number[], kMax: number): number {
+  const { all, order, nStruct, F } = rows;
+  let k = kMax;
+  const reads0 = ov.reads;
+  const pass = (m: number, t: number) => !isEmpty(m) && F[m] === 1 && t !== id;
+  // 結構的排（內縮）：切口往內第 t 格要還是自己
+  if (!grow)
+    for (let i = 0; i < nStruct && k > 1; i++) {
+      const r = order[i];
+      const c = all.get(r)!;
+      const u = rowU(r);
+      const w = rowW(r);
+      for (let t = 1; t < k; t++)
+        if (tagA(ov, a, c - t * s, u, w) !== id) {
+          k = t;
+          break;
+        }
+    }
+  for (let j = 0; j < rec.length && k > 1; j += 4) {
+    const nr = rec[j + 1];
+    const L = rec[j + 2];
+    const ok = rec[j + 3] === 1;
+    const c2 = all.get(nr);
+    const out = c2 === undefined ? 0 : s * (L - c2);
+    // 一定不變的（不必讀）：外推成功的；nr 跟著動、L 在它切口外側的失敗
+    if (grow && ok) continue;
+    if (!ok && c2 !== undefined && out > 0) continue;
+    const u = rowU(nr);
+    const w = rowW(nr);
+    for (let t = 1; t < k; t++) {
+      const P = grow ? L + t * s : L - t * s;
+      let q = P;
+      if (c2 !== undefined) {
+        const o = s * (P - c2);
+        if (grow) q = o <= 0 ? P : o <= t ? c2 : P - t * s;
+        else q = o >= -(t - 1) ? P + t * s : P;
+      }
+      if (pass(getA(ov, a, q, u, w), tagA(ov, a, q, u, w)) !== ok) {
+        k = t;
+        break;
+      }
+    }
+  }
+  batchStats.reads += ov.reads - reads0;
+  return k;
+}
+
+/**
+ * 一排一次移 k 格（外推：切口外插入 k 格切口的內容；內縮：拿掉切口往內的 k 格）。舊內容＝段起點：切口起的變化點
+ * （CP 的 cp0 起 n 筆，最後一段延伸到無限遠，一定是空氣），內縮另外讀切口往內 k−1 格。只寫和舊內容不同的格子。
+ * k＝1 時寫的格子與值和 writeShift 相同。
+ */
+function writeRowK(ov: Overlay, a: number, u: number, w: number, c: number, cp0: number, n: number, s: number, k: number, grow: boolean) {
+  // 位置都用「切口往外第幾格」t＝s·(p − c)
+  const oT: number[] = [];
+  const oM: number[] = [];
+  const oG: number[] = [];
+  if (!grow)
+    for (let t = -(k - 1); t < 0; t++) {
+      oT.push(t);
+      oM.push(getA(ov, a, c + t * s, u, w));
+      oG.push(tagA(ov, a, c + t * s, u, w));
+    }
+  for (let i = 0; i < n; i++) {
+    oT.push(s * (CP[cp0 + 3 * i] - c));
+    oM.push(CP[cp0 + 3 * i + 1]);
+    oG.push(CP[cp0 + 3 * i + 2]);
+  }
+  const nT: number[] = [];
+  const nM: number[] = [];
+  const nG: number[] = [];
+  let tEnd: number;
+  if (grow) {
+    // 0..k：切口的內容；之後＝舊的往外移 k 格
+    nT.push(0);
+    nM.push(CP[cp0 + 1]);
+    nG.push(CP[cp0 + 2]);
+    for (let i = 1; i < n; i++) {
+      nT.push(s * (CP[cp0 + 3 * i] - c) + k);
+      nM.push(CP[cp0 + 3 * i + 1]);
+      nG.push(CP[cp0 + 3 * i + 2]);
+    }
+    tEnd = nT[nT.length - 1];
+  } else {
+    // −(k−1) 起：舊的 t + k（變化點都在 t ≥ 0）
+    let i0 = 0;
+    while (i0 + 1 < n && s * (CP[cp0 + 3 * (i0 + 1)] - c) <= 1) i0++;
+    nT.push(-(k - 1));
+    nM.push(CP[cp0 + 3 * i0 + 1]);
+    nG.push(CP[cp0 + 3 * i0 + 2]);
+    for (let i = i0 + 1; i < n; i++) {
+      nT.push(s * (CP[cp0 + 3 * i] - c) - k);
+      nM.push(CP[cp0 + 3 * i + 1]);
+      nG.push(CP[cp0 + 3 * i + 2]);
+    }
+    tEnd = oT[oT.length - 1];
+  }
+  // 兩份「從 t 起是這個值」的清單一起走，值不同的區間逐格寫
+  let i = 0;
+  let j = 0;
+  let t = grow ? 1 : -(k - 1);
+  while (t <= tEnd) {
+    while (i + 1 < oT.length && oT[i + 1] <= t) i++;
+    while (j + 1 < nT.length && nT[j + 1] <= t) j++;
+    const next = Math.min(i + 1 < oT.length ? oT[i + 1] : Infinity, j + 1 < nT.length ? nT[j + 1] : Infinity, tEnd + 1);
+    const dm = oM[i] !== nM[j];
+    const dg = oG[i] !== nG[j];
+    if (dm || dg)
+      for (let x = t; x < next; x++) {
+        const p = c + x * s;
+        if (dm) setA(ov, a, p, u, w, nM[j]);
+        if (dg) setTagA(ov, a, p, u, w, nG[j]);
+      }
+    t = next;
+  }
+}
+
+/**
+ * 單選的外推（grow）或內縮，從段起點一次做一段（plan v26 W4）：pushCuts 一次（記下擴散的判斷）、算段長 k、
+ * 每一排一次移 k 格。回傳 k；0＝這一格要照逐格路徑做（沒有結構的排、有排碰到自己、最外面的空格不是邊界外那一格），
+ * 這時暫存層沒有寫。
+ */
+export function* pushK(ov: Overlay, id: number, a: number, s: number, grow: boolean, kMax: number): Generator<void, number> {
+  const rec: number[] = [];
+  const rows = yield* pushCuts(ov, id, a, s, rec);
+  try {
+    const { all, order, nStruct, wq, wa, wc, cb } = rows;
+    useBuf(cb);
+    if (!nStruct) return 0;
+    const [e0, e1] = edges(ov, a);
+    const E = s > 0 ? e1 : e0;
+    const plan: number[] = [];
+    for (let k = 0; k < order.length; k++) {
+      if ((k & 255) === 255 && due()) {
+        keepBuf(cb);
+        yield;
+        useBuf(cb);
+      }
+      const r = order[k];
+      const c = all.get(r)!;
+      let q: number;
+      let air: number;
+      let cp0: number;
+      let cn: number;
+      if (k < nStruct) {
+        q = wq[k];
+        air = wa[k];
+        cp0 = wc[2 * k];
+        cn = wc[2 * k + 1];
+      } else {
+        q = walk(ov, a, rowU(r), rowW(r), c, s, id, e0, e1, null);
+        air = walkAir;
+        cp0 = walkCp0;
+        cn = walkCpN;
+      }
+      rowStats.cells += Math.abs(q - c);
+      // 碰到自己、或最外面的空格不是邊界外那一格：不是「一條無限長的線」，照逐格做
+      if (air !== E || q !== E + s) {
+        batchStats.fallback++;
+        return 0;
+      }
+      plan.push(r, cp0, cn);
+    }
+    const k = kMax > 1 ? segmentLen(ov, id, a, s, grow, rows, rec, kMax) : 1;
+    for (let p = 0; p < plan.length; p += 3) {
+      if ((p % 768) === 765 && due()) {
+        keepBuf(cb);
+        yield;
+        useBuf(cb);
+      }
+      const r = plan[p];
+      writeRowK(ov, a, rowU(r), rowW(r), all.get(r)!, plan[p + 1], plan[p + 2], s, k, grow);
+    }
+    keepBuf(cb);
+    batchStats.segs++;
+    batchStats.steps += k;
+    return k;
+  } finally {
+    releaseRows(rows);
+  }
 }

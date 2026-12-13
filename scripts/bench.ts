@@ -289,7 +289,7 @@ function yields(doc: Doc) {
 function segments(doc: Doc) {
   const N = Number(flag('n', '8'));
   const shrink = args.includes('--shrink');
-  const ops: { key: string; mat: number; rank: number; count: number; dir: Vec3; done: number; breaks: number[]; selfRows: number }[] = [];
+  const ops: { key: string; mat: number; rank: number; count: number; dir: Vec3; done: number; breaks: number[]; selfRows: number; pred: number[] }[] = [];
   const comps = doc.st.list().filter((c) => c.mat !== 0);
   const rankOf = new Map<string, number>();
   for (const m of new Set(comps.map((c) => c.mat)))
@@ -330,15 +330,28 @@ function segments(doc: Doc) {
         done++;
       }
       ov.release(0);
-      ops.push({ key: c.key, mat: c.mat, rank: rankOf.get(c.key)!, count: c.count, dir, done, breaks, selfRows });
+      // plan v26 W4：分段（BATCH）實際切成的段：每一段的起點格數
+      const pred: number[] = [];
+      if (done === N) {
+        const o2 = doc.overlay([c.key]);
+        runSync(runOp(o2.ov, op, o2.tags, o2.tags.map(() => true), 0, (_cp, d) => pred.push(d)));
+      }
+      ops.push({ key: c.key, mat: c.mat, rank: rankOf.get(c.key)!, count: c.count, dir, done, breaks, selfRows, pred });
     }
   const full = ops.filter((o) => o.done === N);
   const oneSeg = full.filter((o) => !o.breaks.length).length;
   const avg = full.reduce((t, o) => t + 1 + o.breaks.length, 0) / Math.max(1, full.length);
   const avgAll = ops.reduce((t, o) => t + (o.done ? 1 + o.breaks.length : 0), 0) / Math.max(1, ops.filter((o) => o.done).length);
   const churn = [...full].filter((o) => o.breaks.length === N - 1).sort((p, q) => q.count - p.count)[0];
-  const summary = { ops: ops.length, fullOps: full.length, oneSegPct: r1((oneSeg / Math.max(1, full.length)) * 100), avgSegs: Math.round(avg * 100) / 100, avgSegsAll: Math.round(avgAll * 100) / 100, selfRowOps: ops.filter((o) => o.selfRows > 0).length, churn: churn ? { mat: churn.mat, rank: churn.rank, dir: churn.dir, count: churn.count } : null };
+  // 推算的段：平均段數；第一段比實際短（切得太早）的比例；比實際長（不該發生）的個數
+  const predAvg = full.reduce((t, o) => t + o.pred.length, 0) / Math.max(1, full.length);
+  const firstReal = (o: (typeof ops)[number]) => (o.breaks.length ? o.breaks[0] : N);
+  const firstPred = (o: (typeof ops)[number]) => (o.pred.length > 1 ? o.pred[1] : N);
+  const early = full.filter((o) => firstPred(o) < firstReal(o)).length;
+  const late = full.filter((o) => firstPred(o) > firstReal(o)).length;
+  const summary = { ops: ops.length, fullOps: full.length, oneSegPct: r1((oneSeg / Math.max(1, full.length)) * 100), avgSegs: Math.round(avg * 100) / 100, avgSegsAll: Math.round(avgAll * 100) / 100, selfRowOps: ops.filter((o) => o.selfRows > 0).length, predAvgSegs: Math.round(predAvg * 100) / 100, predFirstEarlyPct: r1((early / Math.max(1, full.length)) * 100), predFirstLate: late, churn: churn ? { mat: churn.mat, rank: churn.rank, dir: churn.dir, count: churn.count } : null };
   console.log(`段數（${shrink ? '內縮' : '外推'} ${N} 格）：${ops.length} 個操作，做滿 ${full.length} 個；${N} 格都同一批排 ${summary.oneSegPct}%；平均 ${summary.avgSegs} 段（含沒做滿的：${summary.avgSegsAll}）；第一格有「碰到自己才停」的排的操作 ${summary.selfRowOps} 個；每格都換排的最大結構：${JSON.stringify(summary.churn)}`);
+  console.log(`分段（BATCH）：平均 ${summary.predAvgSegs} 段；第一段比實際短（切得太早）${summary.predFirstEarlyPct}%；比實際長 ${late} 個`);
   return { summary, ops };
 }
 /** 結構的第 k 排 walk 停在自己的標記上（不是走出內容外框）。 */

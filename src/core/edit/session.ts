@@ -21,8 +21,12 @@ export class PreviewSession {
   private ov: Overlay;
   private tags: number[];
   private ids: number[];
-  /** 做完第 i 格之前每個結構還在不在（往回拖時恢復）。 */
-  private aliveAt: boolean[][];
+  /**
+   * 暫存層的第 cp 層＝做完 levelSteps[cp] 格的樣子；levelAlive[cp]＝那時每個結構還在不在（往回拖時恢復）。
+   * 逐格時一層一格；分段（plan v26 W4）時一層可以是好幾格，往回拖到一段的中間：回到那一段的起點再往前算。
+   */
+  private levelSteps: number[] = [];
+  private levelAlive: boolean[][] = [];
   private alive: boolean[];
   /** 目前的方向（push 可以外推或內縮：+1／-1）。 */
   private sign = 1;
@@ -42,7 +46,6 @@ export class PreviewSession {
     this.tags = o.tags;
     this.ids = o.ids;
     this.alive = this.tags.map(() => true);
-    this.aliveAt = [this.alive.slice()];
   }
 
   get valid() {
@@ -66,39 +69,53 @@ export class PreviewSession {
       this.sign = sign;
     }
     if (want < this.done) this.back(want);
-    else
-      while (want > this.done && !this.stop) {
-        // 一格一格做：每一格之後記下哪些結構還在（往回拖時恢復）
-        const i = this.done;
-        const g = runOp(this.ov, this.op(sign * (i + 1)), this.tags, this.alive, i);
-        let r = g.next();
-        while (!r.done) {
-          yield r.value;
-          r = g.next();
-        }
-        if (r.value.done === i) {
-          this.stop = blockKey(this.doc.st, this.ov, r.value.stop);
-          break;
-        }
-        this.done = i + 1;
-        this.aliveAt[this.done] = this.alive.slice();
+    if (want > this.done && !this.stop) {
+      // 每一段開始時記下這一層＝做完幾格（做到一半被取消：abort 回到最後做完的那一段）
+      const g = runOp(this.ov, this.op(sign * want), this.tags, this.alive, this.done, (cp, d) => {
+        this.levelSteps.length = cp;
+        this.levelAlive.length = cp;
+        this.levelSteps.push(d);
+        this.levelAlive.push(this.alive.slice());
+        this.done = d;
+      });
+      let r = g.next();
+      while (!r.done) {
+        yield r.value;
+        r = g.next();
       }
+      this.done = r.value.done;
+      if (r.value.stop) this.stop = blockKey(this.doc.st, this.ov, r.value.stop);
+    }
     // 被擋的那一格在要求的範圍外（例如拖回比被擋更前面）：不算被擋
     this.shown = want > this.done ? this.stop : null;
     return { done: this.done, stop: this.shown };
   }
 
-  /** 做到一半被取消（新的 previewTo 到了）：回到最後做完的那一格。 */
+  /** 做到一半被取消（新的 previewTo 到了）：回到最後做完的那一段。 */
   abort() {
     this.back(this.done);
   }
 
+  /**
+   * 回到做完 m 格之前最近的一層：起點不超過 m 的最後一層（rollback 到那一層＝做完它的起點格數的樣子）。
+   * 那一層的起點比 m 前面（m 在一段的中間）時，done 停在起點，呼叫端再往前算到 m。
+   */
   private back(m: number) {
-    this.ov.rollback(m);
-    this.done = m;
+    let cp = this.levelSteps.length - 1;
+    while (cp >= 0 && this.levelSteps[cp] > m) cp--;
+    if (cp < 0) {
+      this.ov.rollback(0);
+      this.done = 0;
+      this.alive = this.tags.map(() => true);
+      cp = 0;
+    } else {
+      this.ov.rollback(cp);
+      this.done = this.levelSteps[cp];
+      this.alive = this.levelAlive[cp].slice();
+    }
+    this.levelSteps.length = cp;
+    this.levelAlive.length = cp;
     this.stop = null;
-    this.alive = (this.aliveAt[m] ?? this.aliveAt[0]).slice();
-    this.aliveAt.length = m + 1;
   }
 
   /** 提交目前的預覽（不重算；同步）。 */

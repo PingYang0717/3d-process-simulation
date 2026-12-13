@@ -1,7 +1,7 @@
 // check ui（plan v27 §8.1）：前端不依賴 React 的邏輯。目前涵蓋拖拉預覽的狀態機 PreviewDrag（假的 client、假的時鐘）。
 import { PREVIEW_PAUSE_MS, PreviewDrag, type PreviewDeps } from '../../src/pages/Section3D/previewDrag';
 import type { Op } from '../../src/pages/Section3D/editor';
-import type { Ghost } from '../../src/pages/Section3D/views';
+import type { Ghost } from '../../src/pages/Section3D/view3d/types';
 import { ok, pass, section } from './util';
 
 /** 假的時鐘：advance 依時間順序執行到期的計時器。 */

@@ -1,7 +1,7 @@
 // 拖拉預覽的狀態機（plan v24 §3.6；plan v26 W1；plan v27 §8.1）。不依賴 React；外部能力從建構時傳入，方便用假的 client 與假的時鐘測試。
 import type { Vec3 } from './model';
 import type { Op } from './editor';
-import type { Ghost } from './views';
+import type { Ghost } from './view3d/types';
 import type { PreviewReply } from '../../core/client';
 
 /** 手停多久才請擁有者算精確結果（plan v26 W1）。 */

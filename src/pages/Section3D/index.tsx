@@ -7,7 +7,7 @@ import { PreviewDrag } from './previewDrag';
 import { type Editor, type Tool, useEditor } from './editor';
 import { BusyBar } from './BusyBar';
 import { type LiveValue, useLive, useLiveValue } from '../../ui/liveValue';
-import type { Ghost, ViewMode, ViewPreset, View3DHandle } from './views';
+import type { Ghost, ViewMode, ViewPreset, View3DHandle } from './view3d/types';
 import { View3D, preloadViews } from './views.lazy';
 import { overlayOpen, typingIn, usePersisted } from '../../ui/persist';
 import { useEvent } from '../../ui/useEvent';

@@ -1,0 +1,34 @@
+{
+ "sub": "drag",
+ "scale": 3,
+ "demo": 1,
+ "legacy": false,
+ "shared": true,
+ "helpers": 2,
+ "at": "2026-12-13T09:29:22.352Z",
+ "node": "v22.23.4",
+ "result": [
+  {
+   "name": "fin 平移 拖到 8",
+   "legacy": false,
+   "dragMs": 482,
+   "previewRunsDuringDrag": 0,
+   "ownerBusyDuringDragMs": 0,
+   "previewRunsTotal": 1,
+   "previewMsTotal": 702.6,
+   "releaseToReplyMs": 399.9,
+   "releaseToMainMeshMs": 342.5
+  },
+  {
+   "name": "fin 側面外推 拖到 8",
+   "legacy": false,
+   "dragMs": 481.7,
+   "previewRunsDuringDrag": 0,
+   "ownerBusyDuringDragMs": 0,
+   "previewRunsTotal": 1,
+   "previewMsTotal": 371.1,
+   "releaseToReplyMs": 330.2,
+   "releaseToMainMeshMs": 330.2
+  }
+ ]
+}

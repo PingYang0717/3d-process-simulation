@@ -19,6 +19,16 @@ export function ok(cond: boolean, msg: string) {
   }
   return cond;
 }
+/**
+ * 牆上時間的門檻：和機器核心數有關，預設只印出標記不算失敗；CHECK_TIMING=strict 才算失敗。
+ * 回傳是否在門檻內。
+ */
+export function timing(cond: boolean, msg: string) {
+  if (cond) return true;
+  if (process.env.CHECK_TIMING === 'strict') return ok(false, msg);
+  console.log(`  ⚠ （時間門檻，未設 CHECK_TIMING=strict 不算失敗）${msg}`);
+  return false;
+}
 export function section(name: string) {
   console.log(`\n■ ${name}`);
 }

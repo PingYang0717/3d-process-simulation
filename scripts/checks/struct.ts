@@ -9,7 +9,7 @@ import { inlinePair } from '../../src/core/worker/transport';
 import { VoxelClient } from '../../src/core/client';
 import { MATERIALS } from '../../src/core/demo';
 import { checkInvariants } from '../../src/core/history/history';
-import { type Action, type Model, DIRS, act, loadDoc, matName, randomAction } from './cases';
+import { type Action, type Model, DIRS, act, loadDoc, randomAction } from './cases';
 import { readBox } from '../../src/core/store/table';
 import { isPending } from '../../src/core/doc';
 import { type MoveOp, blockKey, runOp, runSync } from '../../src/core/edit/engine';
@@ -48,7 +48,7 @@ function randomRun(name: string, model: Model, seed: number, steps: number) {
   if (ok(!bad, `${name}：${bad}`)) pass(`${n} 個有改變的步驟，每一步的分組、mat、count、bbox 都和從頭建的相同（${((performance.now() - t) / 1000).toFixed(1)} s）`);
 }
 
-export async function run(_args: string[]) {
+export async function run() {
   section('struct：載入時');
   for (const m of [
     { demo: 1, scale: 1 },

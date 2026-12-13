@@ -294,7 +294,7 @@ function selectionCodesCheck(name: string, model: Model) {
   if (ok(!bad && !outside, `${name}：selectionCodes 和舊寫法不同 ${bad} 塊；選取網格塊集合以外卻有內容 ${outside} 塊`)) pass(`${name}：200 個網格塊的選取顯示碼和舊寫法逐格相同（${nonzero} 塊有內容）`);
 }
 
-export function run(_args: string[]) {
+export function run() {
   section('mesh：選取顯示碼逐磚產生（plan v25 工作包 2.2）');
   selectionCodesCheck('簡單範例 ×1', { demo: 1, scale: 1 });
   selectionCodesCheck('複雜範例 ×1', { demo: 2, scale: 1 });

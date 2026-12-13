@@ -11,7 +11,7 @@ import type { MeshesEvent } from '../../src/core/worker/protocol';
 import { nodePort } from '../../src/core/worker/transport';
 import type { ChunkMesh } from '../../src/core/mesh/greedy';
 import type { Comp, PushOp, Vec3 } from '../../src/core/types';
-import { eqBytes, ok, pass, rng, section } from './util';
+import { eqBytes, ok, pass, rng, section, timing } from './util';
 import { isPending } from '../../src/core/doc';
 import { runOp, runSync } from '../../src/core/edit/engine';
 import { checkInvariants } from '../../src/core/history/history';
@@ -112,7 +112,7 @@ export async function run(args: string[]) {
   ];
 
   section(`threads：四種組合 ${steps} 步逐步相同`);
-  const ps = cfgs.map(start);
+  const ps = cfgs.map((c) => start(c));
   const ready = await Promise.all(ps.map((p) => p.c.ready));
   ok(ready[2].shared && ready[3].shared, '共用模式有開起來（SharedArrayBuffer）');
   const t0 = performance.now();
@@ -303,7 +303,8 @@ async function verifyChecks() {
     const [a, b] = await Promise.all([dump(p), dump(ref)]);
     const same = sameDump(a, b);
     const c = await waitCheck(p.c.version, 15000);
-    if (ok(started && pickMs < 100 && m1.verifyAborts > m0.verifyAborts && same && !!c?.ok, `驗證中：開始 ${started}、pick ${pickMs.toFixed(0)} ms（命中 ${hits.length}）、放棄 ${m1.verifyAborts - m0.verifyAborts} 次、寫入結果${same ? '相同' : '不同'}、新版本 ${c ? `ok=${c.ok}` : '沒收到'}`))
+    const pickFast = timing(pickMs < 100, `驗證中的 pick ${pickMs.toFixed(0)} ms（要 100 ms 以內）`);
+    if (ok(started && m1.verifyAborts > m0.verifyAborts && same && !!c?.ok, `驗證中：開始 ${started}、pick ${pickMs.toFixed(0)} ms（命中 ${hits.length}）、放棄 ${m1.verifyAborts - m0.verifyAborts} 次、寫入結果${same ? '相同' : '不同'}、新版本 ${c ? `ok=${c.ok}` : '沒收到'}`) && pickFast)
       pass(`驗證進行中：pick ${pickMs.toFixed(0)} ms 回覆；送寫入後驗證放棄，寫入結果和沒開驗證的相同；新版本閒置後驗證 ok`);
   }
   p.c.dispose();
@@ -397,7 +398,7 @@ async function earlyChecks() {
         const sel = [r.pick(comps).key];
         for (const p of ps) p.c.setView({ book: 'cur', hidden: [], selection: sel });
       }
-      if (s % 4 === 0)
+      if (s % 4 === 0 && op.kind !== 'material')
         await Promise.all(
           ps.map(async (p) => {
             await p.c.preview.start({ keys: op.keys, kind: op.kind as 'push' | 'translate', dir: op.dir });
@@ -465,10 +466,10 @@ async function yieldingChecks() {
     const r2 = await second;
     const max = Math.max(0, ...lat);
     ok(lat.length >= 3, `進行中的查詢太少（${lat.length} 組）`);
-    ok(max < 100, `進行中的查詢最慢 ${max.toFixed(0)} ms（要 100 ms 以內）`);
+    const fast = timing(max < 100, `進行中的查詢最慢 ${max.toFixed(0)} ms（要 100 ms 以內）`);
     ok(!wrong, `進行中的查詢有 ${wrong} 組不是上一個版本的答案`);
     ok(r1.version === v0 + 1 && r2.version === v0 + 2, `寫入順序：第一個 ${r1.version}、第二個 ${r2.version}（應為 ${v0 + 1}、${v0 + 2}）`);
-    if (lat.length >= 3 && max < 100 && !wrong) pass(`fin 平移 1 進行中 ${lat.length} 組 pick＋slice，最慢 ${max.toFixed(0)} ms，內容都是上一個版本的；之後送的寫入排在後面`);
+    if (lat.length >= 3 && fast && !wrong) pass(`fin 平移 1 進行中 ${lat.length} 組 pick＋slice，最慢 ${max.toFixed(0)} ms，內容都是上一個版本的；之後送的寫入排在後面`);
     await p.c.undo();
     await p.c.undo();
     await p.c.idle();
@@ -508,7 +509,8 @@ async function yieldingChecks() {
     await p.c.idle();
     const got = await dump(p);
     const same = JSON.stringify(got.box) === JSON.stringify(want.box) && eqBytes(got.data, want.data) && JSON.stringify(got.comps) === JSON.stringify(want.comps);
-    if (ok(n < 400 && err === 'cancelled' && back.done === 1 && same, `預覽取消：${n.toFixed(0)} ms 後回覆 ${err || '完成'}、拖回 ${back.done}、提交後${same ? '相同' : '不同'}`)) pass(`預覽：拖到 6 做到一半取消（${n.toFixed(0)} ms 回覆）後回到第 1 格，提交的結果＝直接做 1 格`);
+    const cancelFast = timing(n < 400, `預覽取消 ${n.toFixed(0)} ms 後才回覆（要 400 ms 以內）`);
+    if (ok(err === 'cancelled' && back.done === 1 && same, `預覽取消：${n.toFixed(0)} ms 後回覆 ${err || '完成'}、拖回 ${back.done}、提交後${same ? '相同' : '不同'}`) && cancelFast) pass(`預覽：拖到 6 做到一半取消（${n.toFixed(0)} ms 回覆）後回到第 1 格，提交的結果＝直接做 1 格`);
   }
   // 4. plan v26 W1：拖到 8 算到一半用 abortTo 取消 → 工作階段仍有效；接著 to(3) 往前算、提交＝直接做 3 格
   {

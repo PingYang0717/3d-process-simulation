@@ -328,7 +328,6 @@ export function View3D({
   const kick = () => {
     dirty.current = Math.max(dirty.current, 2);
   };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(kick, [state, materials, sel, selBBox, mode, busy, meshing, comps]);
   const meshingRef = useRef(false);
   meshingRef.current = meshing;
@@ -864,7 +863,7 @@ export function View3D({
       host.removeChild(renderer.domElement);
       ctxRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 場景只在換 client 時建立與銷毀，其餘由 ref 與各自的 effect 更新
   }, [client]);
   const hitRef = useRef<(x: number, y: number) => Vector3 | null>(() => null);
 
@@ -989,7 +988,6 @@ export function View3D({
       };
       (window as unknown as { __ghost?: unknown }).__ghost = () => ({ ghost: G.group.visible ? box(G.group) : null, n: G.group.children.length, sel: box(c.layers.selection.group), clip: sm.clippingPlanes?.length ?? 0, previewHidden: !c.layers.preview.group.visible });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g]);
 
   // ---- 選取外框 ----
@@ -1045,7 +1043,6 @@ export function View3D({
       (a.userData.label as Sprite).visible = true;
       handlesRef.current.push({ h: f, obj: a });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool, selBBox, handleBox, handles, mode, vol.Y]);
   useEffect(
     () => () => {
@@ -1182,7 +1179,7 @@ export function View3D({
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 鍵盤處理只在掛載時綁一次，狀態由 ref 讀取
   }, []);
 
   useEffect(() => {

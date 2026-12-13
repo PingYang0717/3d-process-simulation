@@ -11,7 +11,7 @@ export function unitFaces(m: ChunkMesh, out: Map<string, number>, dup: { n: numb
     const neg = ni & 1;
     const P = m.positions;
     let lo = [Infinity, Infinity, Infinity];
-    let hi = [-Infinity, -Infinity, -Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
     for (let c = 0; c < 4; c++)
       for (let k = 0; k < 3; k++) {
         const v = P[(q * 4 + c) * 3 + k] + m.origin[k];

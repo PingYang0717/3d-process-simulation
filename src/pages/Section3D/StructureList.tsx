@@ -131,7 +131,7 @@ function StructureListBody({ ed, onCtx }: { ed: Editor; onCtx: OpenCtx }) {
         }),
       onEdit: (id) => setEditing(id),
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 回呼只用 setState 與穩定的 setter，刻意只建一次
     [],
   );
   const clearSel = useEvent(() => ed.clearSel());

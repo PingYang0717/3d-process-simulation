@@ -1,6 +1,6 @@
 import { useCallback, useRef } from 'react';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- 包任意函式，參數與回傳型別由呼叫端決定
 type AnyFn = (...a: any[]) => any;
 
 /**

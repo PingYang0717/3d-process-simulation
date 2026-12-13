@@ -47,7 +47,7 @@ function previewVsApply(name: string, model: Model, seed: number, steps: number)
   if (ok(!d, `${name} 重播：${d} 不同`)) pass('從原始重播同一串操作：相同');
 }
 
-export function run(_args: string[]) {
+export function run() {
   section('edit：固定案例（指紋 fixed）');
   compareFile('fixed');
   previewVsApply('簡單範例 ×1', { demo: 1, scale: 1 }, 101, 40);

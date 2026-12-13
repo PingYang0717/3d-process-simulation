@@ -186,6 +186,7 @@ export class Doc {
       ended = true;
       for (const c of changes) this.pool.release(c.after);
     };
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- 產生器內的 getter 物件需要外層的 this
     const doc = this;
     return {
       table,

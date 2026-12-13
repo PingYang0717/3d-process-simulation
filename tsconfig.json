@@ -15,6 +15,6 @@
     "types": ["vite/client"]
   },
   "include": ["src", "bench", "vite.config.ts"],
-  // Node 版的 Worker 入口只給對照腳本（esbuild 打包），專案沒有裝 @types/node
+  // Node 版的 Worker 入口只給對照腳本（esbuild 打包），型別由 tsconfig.scripts.json 另外檢查
   "exclude": ["src/core/worker/node-*.ts"]
 }

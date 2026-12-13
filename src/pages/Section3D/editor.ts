@@ -152,7 +152,7 @@ export function useEditor() {
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 以 hKey、version 與 hBox 各邊界判斷是否重算，不放整個物件
   }, [client, hKey, version, structsReady, hBox?.x0, hBox?.x1, hBox?.y0, hBox?.y1, hBox?.z0, hBox?.z1]);
 
   /** 一步的說明；一格都沒做回傳 null 與「擋下來了」的原因。 */
@@ -457,8 +457,8 @@ export function useEditor() {
         setBusy(null);
         running.current = false;
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 其餘值都經由 ref 讀取，只有換 client 才重建
     [client],
   );
   /**

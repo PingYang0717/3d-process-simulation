@@ -34,8 +34,8 @@ export const updateStats = { changedCells: 0, frags: 0, voteCells: 0, votePairs:
  */
 export const voteConfig: { pairs: boolean; onVotes: ((votes: [number, number, number][]) => void) | null } = { pairs: true, onVotes: null };
 
-let tgtCnt = [new Int32Array(1024), new Int32Array(1024)];
-let tgtFirst = [new Int32Array(1024), new Int32Array(1024)];
+const tgtCnt = [new Int32Array(1024), new Int32Array(1024)];
+const tgtFirst = [new Int32Array(1024), new Int32Array(1024)];
 
 /** 讓出的間隔（plan v25 工作包 5.2）：各階段之間，以及階段 1、4、6 的磚迴圈每 64 塊磚檢查一次。 */
 const YIELD_MS = 8;

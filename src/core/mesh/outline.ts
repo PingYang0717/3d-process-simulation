@@ -1,7 +1,8 @@
 // 選取描邊（plan v27 §5.5）：由顯示碼直接算外框線，不受網格塊邊界影響。
 // 規則只看格子：圍著一條單位格線的 4 格裡，被選到且看得到（顯示碼非 0）的格數為 1、3，或 2 而且對角，就畫；0、4、相鄰 2 格不畫。
-// 每條線只歸「圍著它的 4 格中，固定順序第一個非 0 的格子」所在的網格塊，所以不重複、不漏；同軸連續的單位線合成一條。
-import type { Vec3 } from '../types';
+// 每條線只歸「圍著它的 4 格中，固定順序（00、10、01、11）第一個非 0、而且在這個平面上有 0 鄰格（有露出的面）的格子」所在的網格塊：
+// 只由 4 格的內容決定，所以不重複；那一格有露出的面，網格塊一定有網格、一定會被算到，所以不漏。
+// 和「第一個非 0」只差一種情形：3 格、空的是 11 時，00 的兩個平面鄰格都被選到，00 可能完全在內部，改歸 10。同軸連續的單位線合成一條。
 
 /**
  * codes＝網格塊外擴 1 格的顯示碼（(n+2)³，格式同 greedyChunk）。回傳 Int16Array，每條線 6 個數
@@ -47,9 +48,10 @@ export function outlineChunk(codes: Uint16Array, n: number): Int16Array {
           const cnt = c0 + occ[i + su] + occ[i + sv] + c3;
           let draw = false;
           if (cnt === 1 || cnt === 3 || (cnt === 2 && c0 === c3)) {
-            // 第一個非 0 的格子：u、v 兩軸的索引 pu-1 或 pu；a 軸一定在 1..n
-            const du = c0 ? pu - 1 : occ[i + su] ? pu : occ[i + sv] ? pu - 1 : pu;
-            const dv = c0 || occ[i + su] ? pv - 1 : pv;
+            // 歸屬格：固定順序中第一個非 0、且在這個平面上有 0 鄰格的格子（3 格而空的是 11 時 00 不算，改歸 10）；a 軸一定在 1..n
+            const own00 = c0 && !(cnt === 3 && !c3);
+            const du = own00 ? pu - 1 : occ[i + su] ? pu : occ[i + sv] ? pu - 1 : pu;
+            const dv = own00 || occ[i + su] ? pv - 1 : pv;
             draw = du >= 1 && du <= n && dv >= 1 && dv <= n;
           }
           if (draw) {
@@ -63,18 +65,4 @@ export function outlineChunk(codes: Uint16Array, n: number): Int16Array {
       }
   }
   return out.slice(0, len);
-}
-
-/** 對照用：把 lines 拆回單位線，鍵＝「軸:起點」（世界座標）。 */
-export function unitLines(lines: Int16Array, origin: Vec3, into: Set<string>, dup?: { n: number }) {
-  for (let i = 0; i < lines.length; i += 6) {
-    const a = lines[i] !== lines[i + 3] ? 0 : lines[i + 1] !== lines[i + 4] ? 1 : 2;
-    for (let t = lines[i + a]; t < lines[i + 3 + a]; t++) {
-      const p = [lines[i] + origin[0], lines[i + 1] + origin[1], lines[i + 2] + origin[2]];
-      p[a] = t + origin[a];
-      const k = `${a}:${p.join(',')}`;
-      if (into.has(k) && dup) dup.n++;
-      into.add(k);
-    }
-  }
 }

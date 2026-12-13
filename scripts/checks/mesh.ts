@@ -4,7 +4,7 @@ import type { Doc } from '../../src/core/doc';
 import type { Overlay } from '../../src/core/edit/overlay';
 import { type LayerId, type ViewSpec, buildChunk, chunkCodes, chunkPadBox, chunksOf, chunkSkippable, overlayBox } from '../../src/core/mesh/faces';
 import { MeshPlanner } from '../../src/core/mesh/planner';
-import { type ChunkMesh, chunkKey, chunkVec } from '../../src/core/mesh/greedy';
+import { type ChunkMesh, chunkKey, chunkVec, greedyChunk } from '../../src/core/mesh/greedy';
 import { pick, walkRay } from '../../src/core/mesh/pick';
 import { slice } from '../../src/core/mesh/slice';
 import { PreviewSession } from '../../src/core/edit/session';
@@ -12,7 +12,8 @@ import { runSync } from '../../src/core/edit/engine';
 import { readBox, contentBox } from '../../src/core/store/table';
 import { type Box, type Vec3, AIR } from '../../src/core/types';
 import { BufferAttribute, BufferGeometry, EdgesGeometry } from 'three';
-import { outlineChunk, unitLines } from '../../src/core/mesh/outline';
+import { outlineChunk } from '../../src/core/mesh/outline';
+import { unitLines } from '../ref/unitLines';
 import { unitFaces } from '../ref/unitFaces';
 import { type Model, DIRS, loadDoc, matName } from './cases';
 import { eqBytes, ok, pass, rng, section, time } from './util';
@@ -296,7 +297,6 @@ function selectionCodesCheck(name: string, model: Model) {
   if (ok(!bad && !outside, `${name}：selectionCodes 和舊寫法不同 ${bad} 塊；選取網格塊集合以外卻有內容 ${outside} 塊`)) pass(`${name}：200 個網格塊的選取顯示碼和舊寫法逐格相同（${nonzero} 塊有內容）`);
 }
 
-
 /** 選取描邊（plan v27 §5.5）：網格塊 16 與 32 拆回單位線相同且無重複；和整個選取網格的 EdgesGeometry（30°）線集合相同。 */
 function outlineCheck(name: string, model: Model) {
   const doc = loadDoc(model);
@@ -371,14 +371,13 @@ function outlineCheck(name: string, model: Model) {
   }
 }
 
-/** 隨機雜訊體素（有很多對角、交叉）：outlineChunk 在網格塊 16 與 32 拆回單位線後相同、無重複，而且等於逐線暴力數格。 */
-function outlineNoiseCheck() {
-  const R = rng(31);
-  const S = 64;
-  const lo = -3;
-  const vox = new Uint8Array(S * S * S);
-  for (let i = 0; i < vox.length; i++) vox[i] = R.next() < 0.3 ? 1 : 0;
-  const at = (x: number, y: number, z: number) => (x < lo || y < lo || z < lo || x >= lo + S || y >= lo + S || z >= lo + S ? 0 : vox[((z - lo) * S + (y - lo)) * S + (x - lo)]);
+/** 正式路徑：只有 greedyChunk 有面（quads > 0）的網格塊才算線（faces.ts、jobs.ts、owner 都是這樣）。 */
+function formalLines(codes: Uint16Array, n: number, origin: Vec3) {
+  return greedyChunk(codes, n, 0, origin).quads ? outlineChunk(codes, n) : null;
+}
+
+/** 體素函式 at 在 [lo, lo+S)³ 裡：網格塊 16 與 32（正式路徑）拆回單位線相同、無重複，而且等於逐線暴力數 4 格。 */
+function outlineVoxCheck(label: string, at: (x: number, y: number, z: number) => number, lo: number, S: number) {
   const sets: Set<string>[] = [];
   const dup = { n: 0 };
   for (const n of [16, 32]) {
@@ -389,7 +388,8 @@ function outlineNoiseCheck() {
           const P = n + 2;
           const codes = new Uint16Array(P * P * P);
           for (let z = 0; z < P; z++) for (let y = 0; y < P; y++) for (let x = 0; x < P; x++) codes[(z * P + y) * P + x] = at(cx * n + x - 1, cy * n + y - 1, cz * n + z - 1);
-          unitLines(outlineChunk(codes, n), [cx * n, cy * n, cz * n], set, dup);
+          const l = formalLines(codes, n, [cx * n, cy * n, cz * n]);
+          if (l) unitLines(l, [cx * n, cy * n, cz * n], set, dup);
         }
     sets.push(set);
   }
@@ -415,7 +415,32 @@ function outlineNoiseCheck() {
   for (const k of want) if (!sets[0].has(k) || !sets[1].has(k)) diff++;
   for (const k of sets[0]) if (!want.has(k)) diff++;
   for (const k of sets[1]) if (!want.has(k)) diff++;
-  if (ok(!dup.n && !diff, `雜訊體素描邊：重複 ${dup.n}、和暴力不同 ${diff}`)) pass(`雜訊體素描邊：${want.size.toLocaleString()} 條單位線，網格塊 16＝32＝逐線暴力、無重複`);
+  if (ok(!dup.n && !diff && want.size > 0, `${label}描邊：重複 ${dup.n}、和暴力不同 ${diff}`)) pass(`${label}描邊：${want.size.toLocaleString()} 條單位線，網格塊 16＝32＝逐線暴力、無重複（只收有面的網格塊）`);
+}
+
+/** 隨機雜訊體素（有很多對角、交叉）。 */
+function outlineNoiseCheck() {
+  const R = rng(31);
+  const S = 64;
+  const lo = -3;
+  const vox = new Uint8Array(S * S * S);
+  for (let i = 0; i < vox.length; i++) vox[i] = R.next() < 0.3 ? 1 : 0;
+  outlineVoxCheck('雜訊體素', (x, y, z) => (x < lo || y < lo || z < lo || x >= lo + S || y >= lo + S || z >= lo + S ? 0 : vox[((z - lo) * S + (y - lo)) * S + (x - lo)]), lo, S);
+}
+
+/** 實心塊挖掉一柱（柱沿 axis，另兩軸從 32 起挖到底）：凹角稜線在 n 的倍數上，歸屬格可能完全在內部的網格塊。 */
+function outlineDugCheck() {
+  for (const axis of [0, 1, 2])
+    outlineVoxCheck(
+      `實心塊挖一柱（軸 ${'xyz'[axis]}）`,
+      (x, y, z) => {
+        const p = [x, y, z];
+        if (p.some((v) => v < 0 || v >= 64)) return 0;
+        return p[(axis + 1) % 3] >= 32 && p[(axis + 2) % 3] >= 32 ? 0 : 1;
+      },
+      -2,
+      68,
+    );
 }
 
 export function run() {
@@ -424,6 +449,7 @@ export function run() {
   selectionCodesCheck('複雜範例 ×1', { demo: 2, scale: 1 });
   section('mesh：選取描邊（plan v27 §5.5）');
   outlineNoiseCheck();
+  outlineDugCheck();
   outlineCheck('簡單範例 ×1', { demo: 1, scale: 1 });
   outlineCheck('複雜範例 ×1', { demo: 2, scale: 1 });
   one('簡單範例 ×1', { demo: 1, scale: 1 });

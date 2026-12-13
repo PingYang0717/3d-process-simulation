@@ -3,7 +3,8 @@
 // 交易提交之後的名牌更新也分段讓出，但不可取消；「套用名牌 → 歷史 → 發布」不讓出。網格由規劃器決定、交給幫手池、用 meshes 事件推送。
 import { testHooks } from '../testHooks';
 import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
-import { type MoveOp, blockKey, runOp } from '../edit/engine';
+import { blockKey, runOp } from '../edit/engine';
+import { moveOpOf } from '../edit/ops';
 import { probe } from '../edit/probe';
 import { surfaceHandles } from '../mesh/handles';
 import { pick } from '../mesh/pick';
@@ -137,16 +138,10 @@ export class Owner {
         if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
         return this.stepReply(res, t0);
       }
-      case 'material': {
-        this.preview.end();
-        const t0 = performance.now();
-        const q = p as { keys: string[]; m: number };
-        const res = this.doc.material(q.keys, q.m);
-        if (res.changed) this.afterStep(res.changes.map((c) => c.brick));
-        return this.stepReply(res, t0);
-      }
+      case 'material':
+        return this.apply(r.id, { kind: 'material', ...(p as { keys: string[]; m: number }) });
       case 'previewStart':
-        return this.preview.start(p as { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 });
+        return this.preview.start(p as never);
       case 'previewTo':
         return this.preview.to(r.id, p as { n: number; seq: number });
       case 'previewCancel':
@@ -195,13 +190,10 @@ export class Owner {
       this.preview.session = null;
       this.meshes.lingerPreview();
       if (!res.changed) this.preview.end();
-    } else if (op.kind === 'material') {
-      this.preview.end();
-      res = this.doc.material(op.keys, op.m);
     } else {
       this.preview.end();
-      const mop: MoveOp = { kind: op.kind, keys: op.keys, dir: op.dir, n: op.n };
-      const { ov, tags, ids } = this.doc.overlay(op.keys);
+      const mop = moveOpOf(op);
+      const { ov, tags, ids } = this.doc.overlay(mop.keys);
       const alive = tags.map(() => true);
       const g = runOp(ov, mop, tags, alive);
       let r = g.next();

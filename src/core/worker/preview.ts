@@ -1,6 +1,6 @@
 // 預覽工作階段：開始、算到第 n 格、結束。預覽的網格交給網格排程。
 import type { Doc } from '../doc';
-import { PreviewSession } from '../edit/session';
+import { type PreviewQuery, PreviewSession } from '../edit/session';
 import { candidateTiles, chunkCodes, type LayerId } from '../mesh/faces';
 import { chunkKey } from '../mesh/greedy';
 import type { MeshPlanner } from '../mesh/planner';
@@ -39,7 +39,7 @@ export class Preview {
 
   constructor(private d: PreviewDeps) {}
 
-  start(q: { keys: string[]; kind: 'push' | 'translate'; dir: Vec3 }) {
+  start(q: PreviewQuery) {
     this.end();
     this.session = new PreviewSession(this.d.doc, q);
     this.pvOp = { keys: q.keys, kind: q.kind, dir: q.dir, n: 0 };

@@ -10,8 +10,9 @@ import { rebuildPatch } from './struct/repair';
 import { updateStats, updateStructures } from './struct/update';
 import { type MoveOp, blockKey, runOp, runSync, tagSelection } from './edit/engine';
 import { Overlay } from './edit/overlay';
+import { opOf } from './edit/ops';
 import { RowMasks } from './edit/rowmask';
-import { type Block, type Box, type Progress, type Vec3, BS, bkeyVec } from './types';
+import type { Block, Box, Progress, Vec3 } from './types';
 
 export interface StepResult {
   done: number;
@@ -23,7 +24,7 @@ export interface StepResult {
 }
 
 export interface StepNote {
-  op: MoveOp | { kind: 'material'; keys: string[]; m: number } | { kind: 'reset' };
+  op: MoveOp | { kind: 'reset' };
   done: number;
   stop: Block | null;
 }
@@ -154,8 +155,10 @@ export class Doc {
       throw e;
     }
     this.metrics.commitMs = performance.now() - t0;
-    if (!changes.length) return { done, stop, changed: false, version: this.scen.version, changes };
-    const move = op.kind === 'translate' ? { ids: new Set(ids), shift: op.dir.map((v) => v * done) as Vec3 } : null;
+    const impl = opOf(op.kind);
+    if (!changes.length) return { done: impl.doneIfUnchanged ?? done, stop, changed: false, version: this.scen.version, changes };
+    const shift = impl.moveHint?.(op, done);
+    const move = shift ? { ids: new Set(ids), shift } : null;
     return this.pending(table, changes, move, { op, done, stop });
   }
 
@@ -231,23 +234,9 @@ export class Doc {
     };
   }
 
-  /** 換材質：選到的結構的每一格寫成 m（plan v24 W9）。 */
+  /** 換材質：選到的結構的每一格寫成 m（plan v24 W9）。和其他操作走同一條路（edit/material.ts）。 */
   material(keys: string[], m: number): StepResult {
-    const txn = new Txn(this.pool, this.scen.cur);
-    const mask = new Uint8Array(BS);
-    for (const key of keys) {
-      const id = this.st.idOfKey(key);
-      if (id < 0) continue;
-      for (const bk of this.st.byId.get(id)!.bricks.keys()) {
-        this.st.maskIn(this.scen.cur, id, bk, mask);
-        const [x, y, z] = bkeyVec(bk);
-        for (let i = 0; i < BS; i++) if (mask[i]) txn.set(x * 16 + (i & 15), y * 16 + ((i >> 4) & 15), z * 16 + (i >> 8), m);
-      }
-    }
-    const { table, changes } = txn.commit();
-    const note: StepNote = { op: { kind: 'material', keys, m }, done: changes.length ? 1 : 0, stop: null };
-    if (!changes.length) return { done: 0, stop: null, changed: false, version: this.scen.version, changes };
-    return this.runPending(this.pending(table, changes, null, note));
+    return this.apply({ kind: 'material', keys, dir: [0, 0, 0], n: 1, m });
   }
 
   undo(): Step<StructPatch> | null {

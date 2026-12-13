@@ -4,11 +4,11 @@ import { type Vec3, B, BS, axisOf, bkeyVec } from '../types';
 import { Overlay } from './overlay';
 import { posA, rowKey } from './axis';
 import { pushCuts, releaseRows } from './cuts';
-import { runSync, tagSelection } from './engine';
+import { type MoveOp, runSync, tagSelection } from './engine';
 
 export interface ProbeQuery {
   keys: string[];
-  kind: 'push' | 'translate';
+  kind: MoveOp['kind'];
   dir?: Vec3;
 }
 

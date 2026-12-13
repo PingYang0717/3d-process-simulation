@@ -3,11 +3,12 @@
 import type { Doc, PendingCommit, StepResult } from '../doc';
 import { type Block, type Progress, type Vec3 } from '../types';
 import { type MoveOp, blockKey, runOp } from './engine';
+import { opOf } from './ops';
 import type { Overlay } from './overlay';
 
 export interface PreviewQuery {
   keys: string[];
-  kind: 'push' | 'translate';
+  kind: MoveOp['kind'];
   dir: Vec3;
 }
 
@@ -62,7 +63,7 @@ export class PreviewSession {
 
   /** 拖到第 n 格（push 的 n 可以是負的＝內縮；translate 只看大小）。 */
   *to(n: number): Generator<Progress, PreviewState> {
-    const sign = this.q.kind === 'push' && n < 0 ? -1 : 1;
+    const sign = opOf(this.q.kind).signed && n < 0 ? -1 : 1;
     const want = Math.abs(n);
     if (sign !== this.sign) {
       this.back(0);

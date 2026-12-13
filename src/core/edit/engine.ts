@@ -1,20 +1,17 @@
 // 推拉引擎（plan v24 §3.5）：一格一格做；每一格對每個選到的結構依序做，任何一個做不到就整格 rollback 並停下。
 // 平移一格＝前面那一面外推一格＋後面那一面內縮一格。規則見 unit.ts、batch.ts。
 import type { Structures } from '../struct/graph';
-import { type Block, type Progress, type Vec3, BS, axisOf, bkeyVec } from '../types';
+import { type Block, type Progress, BS, bkeyVec } from '../types';
 import { brickAt } from '../store/table';
 import { flags } from '../flags';
-import { pushK, translateK } from './batch';
-import { pushCuts, releaseRows, rowClock } from './cuts';
-import { GONE, grow1, shrink1 } from './unit';
+import { rowClock } from './cuts';
+import { GONE } from './unit';
+import { type MoveOp, opOf, runSync } from './ops';
+import './builtin';
 import type { Overlay } from './overlay';
 
-export interface MoveOp {
-  kind: 'push' | 'translate';
-  keys: string[];
-  dir: Vec3;
-  n: number;
-}
+export type { MoveOp };
+export { runSync };
 
 /** 選到的結構（keys 的順序）在暫存層裡的標記：第 k 個＝k+1。回傳有格子的標記與結構 id。 */
 export function tagSelection(ov: Overlay, st: Structures, keys: string[]): { tags: number[]; ids: number[] } {
@@ -34,21 +31,13 @@ export function tagSelection(ov: Overlay, st: Structures, keys: string[]): { tag
   return { tags, ids };
 }
 
-/** 移動方向的軸（0..2）與正負號（1 或 -1）。 */
-const axisSign = (dir: Vec3) => ({ a: axisOf(dir), s: Math.sign(dir[0] + dir[1] + dir[2]) || 1 });
-
 /** 一格（所有選到的結構依序）。做不到回傳原因（呼叫端 rollback）。alive 原地改（縮到消失的結構之後跳過）。產生器：中途讓出。 */
 export function* unitStep(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]): Generator<void, Block | null> {
-  const { a, s } = axisSign(op.dir);
+  const impl = opOf(op.kind);
   let any = false;
   for (let k = 0; k < tags.length; k++) {
     if (!alive[k]) continue;
-    const id = tags[k];
-    let r: Block | null;
-    if (op.kind === 'translate') {
-      r = yield* grow1(ov, id, a, s);
-      if (!r) yield* shrink1(ov, id, a, -s);
-    } else r = op.n > 0 ? yield* grow1(ov, id, a, s) : yield* shrink1(ov, id, a, s);
+    const r = yield* impl.unit(ov, tags[k], op);
     if (r === GONE) alive[k] = false;
     else if (r) return r;
     else any = true;
@@ -68,27 +57,27 @@ export interface EngineReport {
  * 做到一半被取消：預覽由 PreviewSession.abort 回到這一段之前；非預覽整個暫存層丟掉。
  */
 export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[], from = 0, onLevel?: (cp: number, done: number) => void): Generator<Progress, EngineReport> {
-  const steps = Math.abs(op.n);
+  const impl = opOf(op.kind);
+  const steps = impl.steps(op);
   let done = from;
   let stop: Block | null = null;
   rowClock.t = performance.now();
-  const { a, s } = axisSign(op.dir);
   const batch = flags.batch && tags.length === 1;
   while (done < steps && tags.length) {
     const cp = ov.checkpoint();
     onLevel?.(cp, done);
     let k = 0;
     // 只剩一格：照逐格路徑（不必記擴散的判斷）
-    if (batch && alive[0] && steps - done > 1) {
-      const g = op.kind === 'translate' ? translateK(ov, tags[0], a, s, steps - done) : pushK(ov, tags[0], a, s, op.n > 0, steps - done);
-      let r = g.next();
+    const seg = batch && alive[0] && steps - done > 1 ? impl.segment?.(ov, tags[0], op, steps - done) : undefined;
+    if (seg) {
+      let r = seg.next();
       while (!r.done) {
         yield { phase: 'rules', done, total: steps, cancellable: true };
         rowClock.t = performance.now();
-        r = g.next();
+        r = seg.next();
       }
       k = r.value;
-      if (k && flags.batchAssert) assertSegment(ov, op, tags, alive, a, s, k);
+      if (k && flags.batchAssert) assertSegment(ov, op, tags, alive, k);
     }
     if (!k) {
       const aliveBefore = alive.slice();
@@ -122,36 +111,17 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
  * 逐格做 k 格（每一格之前另外跑一次 pushCuts：排要和段的第一格移過的相同、F 相同），逐磚比內容、標記、外框。
  * 比完留著逐格的結果（相同）。不同就丟例外。
  */
-function assertSegment(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[], a: number, s: number, k: number) {
+function assertSegment(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[], k: number) {
   const snap = { data: new Map([...ov.data].map(([key, d]) => [key, d.slice()])), tags: new Map([...ov.tags].map(([key, t]) => [key, t.slice()])), bounds: { ...ov.bounds } };
   // 段起點：這一段的 checkpoint 是最上面那一層
   ov.rollback(ov.depth - 1);
   ov.checkpoint();
-  const id = tags[0];
-  const grow = op.n > 0;
-  const d = grow ? s : -s;
-  let first: Map<number, number> | null = null;
-  let F0 = '';
+  // 沒有 checkSegment 的操作（平移）：兩邊的排各自在逐格時會變，只比結果
+  const check = opOf(op.kind).checkSegment?.(ov, tags[0], op);
+  const one = { ...op, n: op.n > 0 ? 1 : -1 };
   for (let t = 0; t < k; t++) {
-    // 平移：兩邊的排各自在逐格時會變（另一邊的寫入），只比結果
-    if (op.kind === 'translate') {
-      const blk = runSync(unitStep(ov, op, tags, alive));
-      if (blk) throw new Error(`分段斷言失敗：推算段長 ${k}，逐格第 ${t} 格被擋住`);
-      continue;
-    }
-    const rows = runSync(pushCuts(ov, id, a, s));
-    const F = Array.from(rows.F).join('');
-    if (!first) {
-      first = rows.all;
-      F0 = F;
-    } else {
-      let same = rows.all.size === first.size && F === F0;
-      for (const [r, c] of first) if (rows.all.get(r) !== c + t * d) same = false;
-      releaseRows(rows);
-      if (!same) throw new Error(`分段斷言失敗：推算段長 ${k}，第 ${t} 格的排或 F 和第一格不同`);
-    }
-    if (t === 0) releaseRows(rows);
-    const blk = runSync(unitStep(ov, { ...op, n: grow ? 1 : -1 }, tags, alive));
+    check?.(t);
+    const blk = runSync(unitStep(ov, one, tags, alive));
     if (blk) throw new Error(`分段斷言失敗：推算段長 ${k}，逐格第 ${t} 格被擋住`);
   }
   const keys = new Set([...snap.data.keys(), ...ov.data.keys()]);
@@ -173,14 +143,6 @@ function assertSegment(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
     for (let i = 0; i < BS; i++) if ((x ? x[i] : 0) !== (y ? y[i] : 0)) throw new Error(`分段斷言失敗：磚 ${key} 第 ${i} 格的標記不同`);
   }
   if (JSON.stringify(snap.bounds) !== JSON.stringify(ov.bounds)) throw new Error(`分段斷言失敗：外框 ${JSON.stringify(snap.bounds)} ≠ 逐格 ${JSON.stringify(ov.bounds)}`);
-}
-
-/** 同步跑完（對照腳本與不需要讓出的地方）。 */
-export function runSync<T>(g: Generator<unknown, T>): T {
-  for (;;) {
-    const r = g.next();
-    if (r.done) return r.value;
-  }
 }
 
 /** 擋住的那一格屬於哪個結構（給畫面說明用）。 */

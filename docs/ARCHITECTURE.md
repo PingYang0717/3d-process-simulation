@@ -146,7 +146,7 @@
 以「拖著箭頭把一個 fin 外推 3 格」為例。括號裡是負責的檔案。
 
 1. **拖曳示意。** 按下箭頭、拖動（`src/pages/Section3D/view3d/pointer.ts`、`src/pages/Section3D/view3d/arrows.ts`）。拖的時候**不送任何計算**，主執行緒用選取的形狀畫一個半透明示意（`src/pages/Section3D/view3d/ghost.ts`）。狀態機是 `src/pages/Section3D/previewDrag.ts` 的 `PreviewDrag`（不依賴 React，可單獨測試）。
-2. **手停預覽。** 格數停在同一個值 250 ms（`PREVIEW_PAUSE_MS`），才送 `previewStart`（第一次）與 `previewTo`（`src/core/client.ts` 的 `client.preview`）。擁有者在 `src/core/worker/preview.ts` 開一個預覽工作階段（`src/core/edit/session.ts` 的 `PreviewSession`）：一個暫存層，多拖幾格只多算差的幾格，往回拖就退回那一格。格數又變了，還沒算完的那次被取消（`abortTo`），工作階段退回上一個做完的格數。預覽碰到的網格塊先排進 `preview` 圖層，超過 64 塊只回外框（畫面顯示「範圍太大」）。
+2. **手停預覽。** 格數停在同一個值 250 ms（`PREVIEW_PAUSE_MS`），才送 `previewStart`（第一次）與 `previewTo`（`src/core/client.ts` 的 `client.preview`）。擁有者在 `src/core/worker/preview.ts` 開一個預覽工作階段（`src/core/edit/session.ts` 的 `PreviewSession`；建立時先用 `opOf(kind)` 查操作，名稱沒登記就當場丟例外）：一個暫存層，多拖幾格只多算差的幾格，往回拖就退回那一格。格數又變了，還沒算完的那次被取消（`abortTo`），工作階段退回上一個做完的格數。預覽碰到的網格塊先排進 `preview` 圖層，超過 64 塊只回外框（畫面顯示「範圍太大」）。
 3. **放開提交。** `PreviewDrag.release`：
    - 內縮時先問會不會讓結構整個消失（`probe`，`src/core/edit/probe.ts`；`src/pages/Section3D/useVanishAsk.ts`）。
    - 一般情況送 `apply({ fromPreview: true })`，擁有者直接提交預覽的暫存層（不重算；`src/pages/Section3D/useCommitQueue.ts` 的 `commitPreview`）。
@@ -157,7 +157,7 @@
    - 逐格規則在 `src/core/edit/unit.ts`（`grow1`、`shrink1`），要動哪些排由 `src/core/edit/cuts.ts` 的 `pushCuts` 決定。
    - 每 8 ms 讓出一次（`due()`）：這時取消與唯讀查詢可以進來。
 5. **交易。** `Doc.beginCommit`（`src/core/doc.ts`）把暫存層寫進新的磚表（`src/core/store/txn.ts`：寫到的磚才複製、相同的磚不列入變更）。新磚表還不是「目前」，回傳 `PendingCommit`。
-6. **提早畫主圖層。** 交易一提交，`src/core/worker/meshes.ts` 的 `beginEarly` 就用新磚表排 `main` 圖層的網格（`flags.earlyMain`），不等名牌。這段期間選取圖層碰到的網格塊先拿掉、改顯示設定的請求延後。
+6. **提早畫主圖層。** 交易一提交，`src/core/worker/meshes.ts` 的 `beginEarly` 就用新磚表排 `main` 圖層的網格（`flags.earlyMain`），不等名牌。這段期間選取圖層碰到的網格塊先拿掉、改顯示設定的請求延後。換材質這類「不改形狀」的操作（`OpImpl.keepsShape`）不走這一步，所以選取圖層不會先被拿掉。
 7. **名牌。** `finishCommit` 分段跑 `PendingCommit.structs()`（`src/core/struct/update.ts`，八個階段：換掉的磚逐格看 → 被碰到的結構 → 節點 → 相連 → 分類 → 投票命名 → 編號 → 補丁）。每個階段之間讓出，**不檢查取消**。換掉的磚太多（512 塊以上）時，磚內分群先交給幫手（`src/core/worker/load.ts` 的 `labelChanged`）。
 8. **歷史。** `PendingCommit.finish` 同步套用名牌補丁，並把這一步推進歷史（`src/core/history/history.ts` 的 `pushStep`）。這一段**不讓出、不可分割**。
 9. **發布。** `afterStep`（`src/core/worker/owner.ts`）：重算選取圖層、`src/core/worker/publish.ts` 發 `structs`、`state`、`summary`；其餘網格交給幫手池，結果以 `meshes` 事件推回。然後回覆 `StepReply`（版本、做了幾格、被擋的原因、改到的範圍、各階段時間），畫面寫出這一步的說明（`src/pages/Section3D/stepWords.ts`）。
@@ -223,11 +223,11 @@
 
 ### 加一種編輯操作
 
-接口在 `src/core/edit/ops.ts`：一個操作就是一個 `OpImpl`（`steps`、`unit` 必填；`segment`、`moveHint`、`signed`、`checkSegment`、`doneIfUnchanged` 選填），再用 `registerOp('名稱', impl)` 登記。引擎、預覽、擁有者、歷史、名牌更新都不必知道它是什麼。
+接口在 `src/core/edit/ops.ts`：一個操作就是一個 `OpImpl`（`steps`、`unit` 必填；`segment`、`moveHint`、`signed`、`checkSegment`、`doneIfUnchanged`、`keepsShape` 選填；`keepsShape` 表示這個操作不改形狀，換材質就是，擁有者不會為它先拿掉選取圖層的網格），再用 `registerOp('名稱', impl)` 登記。引擎、預覽、擁有者、歷史、名牌更新都不必知道它是什麼。
 
-1. 新增 `src/core/edit/<名稱>.ts`，寫 `OpImpl`。`unit` 是產生器，每次迴圈用 `due()` 判斷要不要 `yield`（讓出）。可參考最簡單的 `src/core/edit/material.ts`（換材質），或練習用的削皮 `scripts/checks/practice.ts`（整個操作只在這個檔案裡）。
+1. 新增 `src/core/edit/<名稱>.ts`，寫 `OpImpl`。`unit` 是產生器，每次迴圈用 `due()` 判斷要不要 `yield`（讓出）。可參考最簡單的 `src/core/edit/material.ts`（換材質；它第一次被呼叫時先建好「標記 → 磚清單」，多選時不必每個標記都掃全部的磚），或練習用的削皮 `scripts/checks/practice.ts`（整個操作只在這個檔案裡）。
 2. 在 `src/core/edit/builtin.ts` 加一行 `registerOp(...)`（練習用的操作則在檢查裡自己登記）。
-3. 要讓畫面能送出它：`src/core/types.ts` 的 `PushOp` 加一種形狀（`kind` 與它要的欄位；畫面端的 `Op` 就是 `PushOp`）；`src/pages/Section3D/useEditOps.ts` 產生對應的操作；說明文字在 `src/pages/Section3D/stepWords.ts`。
+3. 要讓畫面能送出它：`src/core/types.ts` 的 `PushOp` 加一種形狀（`kind` 與它要的欄位；畫面端的 `Op` 就是 `PushOp`）。推拉類的名稱放在 `MoveKind`（`'push' | 'translate'`），`PushOp`、試算（`ProbeQuery`）、預覽（`PreviewQuery`）都用它，傳輸的型別寫錯字編譯會擋；核心內部的 `MoveOp.kind` 仍是字串，用 `registerOp` 的名稱對應。`src/pages/Section3D/useEditOps.ts` 產生對應的操作；說明文字在 `src/pages/Section3D/stepWords.ts`。
 4. 補檢查：至少在 `scripts/checks/` 加「預覽＝直接套用」與「增量名牌＝從頭重建」的案例（可仿 `scripts/checks/practice.ts`）。新增指紋要放進 `scripts/golden/` 新檔，**不能改舊的**。
 
 ### 加一種請求
@@ -236,7 +236,8 @@
 2. 在同一個檔案的 `KIND` 表標明它是 `'write'` 還是 `'read'`。
 3. 在 `src/core/worker/owner.ts` 的 `handlers` 加處理函式。少一個或型別不符，編譯不過（`npm run typecheck`）。
 4. 在 `src/core/client.ts` 加一個方法，用 `this.call('名稱', payload)` 送出，並處理座標換算。
-5. 寫入類請求會依序排隊、可被取消；唯讀類在讓出點插隊。若請求要算很久，要在處理函式裡用 `queue.yieldPoint(id)` 讓出，並回報進度。
+5. 收到沒登記的請求名稱，`owner.ts` 的 `run` 會用 `Object.hasOwn` 判斷後丟「未知的請求」。
+6. 寫入類請求會依序排隊、可被取消；唯讀類在讓出點插隊。若請求要算很久，要在處理函式裡用 `queue.yieldPoint(id)` 讓出，並回報進度。
 
 ## 7. 開關與測試掛鉤
 

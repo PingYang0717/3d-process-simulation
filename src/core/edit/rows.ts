@@ -875,3 +875,115 @@ export function* pushK(ov: Overlay, id: number, a: number, s: number, grow: bool
     releaseRows(rows);
   }
 }
+
+/** pushK 的前半：走旁邊的排、確認每一排都是「一條無限長的線」。回傳每排 [排, 變化點起點, 筆數]；null＝要照逐格做。 */
+function* planRows(ov: Overlay, id: number, a: number, s: number, rows: Rows): Generator<void, number[] | null> {
+  const { all, order, nStruct, wq, wa, wc, cb } = rows;
+  useBuf(cb);
+  const [e0, e1] = edges(ov, a);
+  const E = s > 0 ? e1 : e0;
+  const plan: number[] = [];
+  for (let k = 0; k < order.length; k++) {
+    if ((k & 255) === 255 && due()) {
+      keepBuf(cb);
+      yield;
+      useBuf(cb);
+    }
+    const r = order[k];
+    const c = all.get(r)!;
+    let q: number;
+    let air: number;
+    let cp0: number;
+    let cn: number;
+    if (k < nStruct) {
+      q = wq[k];
+      air = wa[k];
+      cp0 = wc[2 * k];
+      cn = wc[2 * k + 1];
+    } else {
+      q = walk(ov, a, rowU(r), rowW(r), c, s, id, e0, e1, null);
+      air = walkAir;
+      cp0 = walkCp0;
+      cn = walkCpN;
+    }
+    rowStats.cells += Math.abs(q - c);
+    if (air !== E || q !== E + s) {
+      keepBuf(cb);
+      batchStats.fallback++;
+      return null;
+    }
+    plan.push(r, cp0, cn);
+  }
+  keepBuf(cb);
+  return plan;
+}
+
+function* writeRows(ov: Overlay, a: number, s: number, k: number, grow: boolean, rows: Rows, plan: number[]): Generator<void, void> {
+  useBuf(rows.cb);
+  for (let p = 0; p < plan.length; p += 3) {
+    if ((p % 768) === 765 && due()) {
+      keepBuf(rows.cb);
+      yield;
+      useBuf(rows.cb);
+    }
+    const r = plan[p];
+    writeRowK(ov, a, rowU(r), rowW(r), rows.all.get(r)!, plan[p + 1], plan[p + 2], s, k, grow);
+  }
+  keepBuf(rows.cb);
+}
+
+/**
+ * 平移（plan v26 W4c，原計畫 6.5）：一格＝前面（s）外推一格＋後面（−s）內縮一格。兩邊各自用段起點的內容找排、
+ * 記判斷、算段長（k₁、k₂）。保守的互不干擾判斷：每一條線上，前面會讀寫的範圍是「這條線上前面最內側的切口或判斷過的層」
+ * 一路到外側；後面會讀寫的範圍是「後面最內側的切口或判斷過的層 + (k−1) 格」一路到另一邊。兩個範圍不重疊時，
+ * 兩邊互不影響：前面的結果和沒有後面時相同、後面也是，所以可以各自一次寫 k 格。段長取 k₁、k₂ 和不重疊允許的最大值。
+ * 回傳 k；不到 2 格回傳 0（暫存層沒有寫，呼叫端照逐格做）。
+ */
+export function* translateK(ov: Overlay, id: number, a: number, s: number, kMax: number): Generator<void, number> {
+  const rec1: number[] = [];
+  const rec2: number[] = [];
+  const front = yield* pushCuts(ov, id, a, s, rec1);
+  let back: Rows | null = null;
+  try {
+    back = yield* pushCuts(ov, id, a, -s, rec2);
+    if (!front.nStruct || !back.nStruct) return 0;
+    const p1 = yield* planRows(ov, id, a, s, front);
+    if (!p1) return 0;
+    const p2 = yield* planRows(ov, id, a, -s, back);
+    if (!p2) return 0;
+    let k = segmentLen(ov, id, a, s, true, front, rec1, kMax);
+    if (k > 1) k = segmentLen(ov, id, a, -s, false, back, rec2, k);
+    if (k < 2) return 0;
+    // 每一條線：前面最內側（s 方向最小）、後面最內側（s 方向最大）
+    const lo = new Map<number, number>();
+    const hiB = new Map<number, number>();
+    const minS = (m: Map<number, number>, r: number, p: number) => {
+      const o = m.get(r);
+      if (o === undefined || s * (p - o) < 0) m.set(r, p);
+    };
+    const maxS = (m: Map<number, number>, r: number, p: number) => {
+      const o = m.get(r);
+      if (o === undefined || s * (p - o) > 0) m.set(r, p);
+    };
+    for (const [r, c] of front.all) minS(lo, r, c);
+    for (let j = 0; j < rec1.length; j += 4) minS(lo, rec1[j + 1], rec1[j + 2]);
+    for (const [r, c] of back.all) maxS(hiB, r, c);
+    for (let j = 0; j < rec2.length; j += 4) maxS(hiB, rec2[j + 1], rec2[j + 2]);
+    for (const [r, b] of hiB) {
+      const f = lo.get(r);
+      if (f === undefined) continue;
+      // 後面寫到 b + (k−1)s、前面從 f 起：要 b + (k−1)s 在 f 的內側
+      const lim = s * (f - b);
+      if (lim < k) k = lim;
+      if (k < 2) return 0;
+    }
+    yield* writeRows(ov, a, s, k, true, front, p1);
+    yield* writeRows(ov, a, -s, k, false, back, p2);
+    batchStats.segs++;
+    batchStats.steps += k;
+    return k;
+  } finally {
+    releaseRows(front);
+    if (back) releaseRows(back);
+  }
+}

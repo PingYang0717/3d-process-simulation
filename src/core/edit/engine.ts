@@ -3,7 +3,7 @@
 import type { Structures } from '../struct/graph';
 import { type Block, type Vec3, BS, axisOf, bkeyVec } from '../types';
 import { brickAt } from '../store/table';
-import { BATCH, GONE, ROW_CACHE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1 } from './rows';
+import { BATCH, GONE, ROW_CACHE, grow1, pushCuts, pushK, releaseRows, rowClock, shrink1, translateK } from './rows';
 import type { Overlay } from './overlay';
 
 export interface MoveOp {
@@ -65,7 +65,7 @@ export interface EngineReport {
 
 /**
  * 從第 from 格做到第 |n| 格。每一段之前 checkpoint（逐格時一段＝一格）；onLevel(cp, done)：第 cp 層＝做完 done 格的樣子。
- * 單選的外推／內縮而且 BATCH.on：一段可以是好幾格（plan v26 W4，rows.ts 的 pushK）。
+ * 單選的外推／內縮／平移而且 BATCH.on：一段可以是好幾格（plan v26 W4，rows.ts 的 pushK、translateK）。
  * 每 8 毫秒讓出一次（取消與唯讀查詢可以進來）：每一段之間，以及規則做到一半（plan v25 工作包 5.1）。
  * 做到一半被取消：預覽由 PreviewSession.abort 回到這一段之前；非預覽整個暫存層丟掉。
  */
@@ -77,14 +77,14 @@ export function* runOp(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
   const a = axisOf(op.dir);
   const s = Math.sign(op.dir[0] + op.dir[1] + op.dir[2]) || 1;
   // 排快取（ROW_CACHE）開著時不分段：分段的寫入不記排快取的寫入日誌
-  const batch = BATCH.on && !ROW_CACHE.on && op.kind === 'push' && tags.length === 1;
+  const batch = BATCH.on && !ROW_CACHE.on && tags.length === 1;
   while (done < steps && tags.length) {
     const cp = ov.checkpoint();
     onLevel?.(cp, done);
     let k = 0;
     // 只剩一格：照逐格路徑（不必記擴散的判斷）
     if (batch && alive[0] && steps - done > 1) {
-      const g = pushK(ov, tags[0], a, s, op.n > 0, steps - done);
+      const g = op.kind === 'translate' ? translateK(ov, tags[0], a, s, steps - done) : pushK(ov, tags[0], a, s, op.n > 0, steps - done);
       let r = g.next();
       while (!r.done) {
         yield { phase: 'rules', done, total: steps, cancellable: true };
@@ -137,6 +137,12 @@ function assertSegment(ov: Overlay, op: MoveOp, tags: number[], alive: boolean[]
   let first: Map<number, number> | null = null;
   let F0 = '';
   for (let t = 0; t < k; t++) {
+    // 平移：兩邊的排各自在逐格時會變（另一邊的寫入），只比結果
+    if (op.kind === 'translate') {
+      const blk = runSync(unitStep(ov, op, tags, alive));
+      if (blk) throw new Error(`分段斷言失敗：推算段長 ${k}，逐格第 ${t} 格被擋住`);
+      continue;
+    }
     const rows = runSync(pushCuts(ov, id, a, s));
     const F = Array.from(rows.F).join('');
     if (!first) {

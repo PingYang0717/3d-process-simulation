@@ -369,23 +369,24 @@ function batchDouble(name: string, model: Model, seed: number, steps: number) {
   if (ok(!bad, `${name}：${bad}`)) pass(`${cells} 格相同、斷言都成立（分段做了 ${segs} 段共 ${bsteps} 格、退回逐格 ${batchStats.fallback - b0.fallback} 次；${seen.size} 種操作；${((performance.now() - t0) / 1000).toFixed(1)} s）`);
 }
 
-/** plan v26 W4：BATCH 開（斷言模式）時預覽拖到 8、拖回 3、再到 6＝直接 6 格；外推與內縮。 */
+/** plan v26 W4：BATCH 開（斷言模式）時預覽拖到 8、拖回 3、再到 6＝直接 6 格；外推、內縮與平移。 */
 function batchPreview() {
   section('edit：分段 預覽拖到 8、拖回 3、再到 6＝直接 6 格（plan v26 W4）');
   let bad = '';
   const cases = [
-    ['Poly 外推', 6, 8, [0, -1, 0]],
-    ['fin 側面外推', 3, 8, [1, 0, 0]],
-    ['fin 上面內縮', 3, -8, [0, -1, 0]],
+    ['Poly 外推', 6, 8, [0, -1, 0], 'push'],
+    ['fin 側面外推', 3, 8, [1, 0, 0], 'push'],
+    ['fin 上面內縮', 3, -8, [0, -1, 0], 'push'],
+    ['fin 平移', 3, 8, [1, 0, 0], 'translate'],
   ] as const;
-  for (const [name, mat, far, dir] of cases) {
+  for (const [name, mat, far, dir, kind] of cases) {
     const a = loadDoc({ demo: 1, scale: 1 });
     const b = loadDoc({ demo: 1, scale: 1 });
     const key = a.st.list().find((c) => c.mat === mat)!.key;
     const sg = Math.sign(far);
     BATCH.assert = true;
     try {
-      const ps = new PreviewSession(a, { keys: [key], kind: 'push', dir: [...dir] as Vec3 });
+      const ps = new PreviewSession(a, { keys: [key], kind, dir: [...dir] as Vec3 });
       runSync(ps.to(far));
       runSync(ps.to(3 * sg));
       runSync(ps.to(6 * sg));
@@ -395,7 +396,7 @@ function batchPreview() {
     } finally {
       BATCH.assert = false;
     }
-    b.apply({ kind: 'push', keys: [key], dir: [...dir] as Vec3, n: 6 * sg });
+    b.apply({ kind, keys: [key], dir: [...dir] as Vec3, n: 6 * sg });
     const d = diffPrints(prints(a, null, true), prints(b, null, true));
     if (!bad && d) bad = `${name}：${d}`;
   }

@@ -8,7 +8,6 @@ import { Doc, type PendingCommit, type StepResult, isPending } from '../doc';
 import { type MoveOp, blockKey, runOp } from '../edit/engine';
 import { PreviewSession } from '../edit/session';
 import { probe } from '../edit/probe';
-import { diffSummarySteps } from '../history/diff';
 import { type LayerId, candidateTiles, chunkCodes, chunkSkippable, chunkTableCells } from '../mesh/faces';
 import { type ChunkMesh, chunkKey, chunkVec } from '../mesh/greedy';
 import { surfaceHandles } from '../mesh/handles';
@@ -20,7 +19,7 @@ import { assemble, type BuildBatch } from '../store/build';
 import type { BrickTable } from '../store/table';
 import type { BrickChange } from '../store/txn';
 import { unpackLabels } from '../struct/local';
-import { type Box, type Comp, type PushOp, type Vec3, B, BS, sameBox, unionInto } from '../types';
+import { type Box, type PushOp, type Vec3, B, BS, unionInto } from '../types';
 import type { HelperPool } from './pool';
 import {
   type Cancel,
@@ -39,6 +38,7 @@ import {
 } from './protocol';
 import { type Port, tick } from './transport';
 import { ownerStats } from './stats';
+import { Publish } from './publish';
 import { Verifier } from './verifier';
 
 class Cancelled extends Error {
@@ -66,9 +66,6 @@ export class Owner {
   readonly pool: HelperPool;
   private names = new Map<number, string>();
   private dims: Vec3 = [0, 0, 0];
-  private voxelsReady = false;
-  private structsReady = false;
-  private viewBox: Box = { x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0 };
   private planner = new MeshPlanner(32);
   /** 目前的顯示設定（selection＝key，每次用的時候換成 id）。 */
   private view = { book: 'cur' as 'base' | 'cur', hidden: new Uint8Array(256), selection: [] as string[] };
@@ -83,8 +80,6 @@ export class Owner {
   private flushQueued = false;
   private needFinal: Record<LayerId, boolean> = { main: false, selection: false, preview: false };
   private meshSeq = 0;
-  /** 已經用 structs 事件送出去的結構（key → Comp）：下一次只送差異。 */
-  private published = new Map<string, Comp>();
   private session: PreviewSession | null = null;
   private previewSeq = 0;
   /** 預覽提交了，預覽的網格等 main 重建完再拿掉。 */
@@ -101,6 +96,7 @@ export class Owner {
   /** 名牌更新期間主圖層讀的新磚表、已經提早排的網格塊（plan v26 W2）。 */
   private early: { table: BrickTable; keys: Set<number> } | null = null;
   readonly verifier: Verifier;
+  private readonly publish: Publish;
   private pvOp: { keys: string[]; kind: string; dir: Vec3; n: number } | null = null;
 
   constructor(
@@ -109,17 +105,18 @@ export class Owner {
   ) {
     this.doc = new Doc((id) => this.names.get(id) ?? `材質 ${id}`, opts.shared);
     this.pool = opts.makePool(this.doc.pool.shared ? this.doc.pool : null);
+    this.publish = new Publish({ doc: this.doc, pool: this.pool, emit: (e) => this.emit(e), dims: () => this.dims, chunkSize: () => this.planner.n });
     this.verifier = new Verifier({
       doc: this.doc,
       pool: this.pool,
       emit: (e) => this.emit(e),
-      structsReady: () => this.structsReady,
+      structsReady: () => this.publish.structsReady,
       interrupted: () => this.busy || this.writes.length > 0 || !!this.session,
       repaired: () => {
         this.resolveSelection();
         this.rebuildAll('selection', null);
-        this.publishStructs(true);
-        this.emitState();
+        this.publish.publishStructs(true);
+        this.publish.emitState();
       },
     });
     port.onMessage((m) => this.onMessage(m));
@@ -252,7 +249,7 @@ export class Owner {
         this.doc.st.rename(q.id, old, q.name);
         // 原始的結構（「改了哪些」用）也跟著換
         for (const s of this.doc.baseSnap?.infos ?? []) if (s.comp.mat === q.id && s.comp.label.startsWith(old)) s.comp = { ...s.comp, label: q.name + s.comp.label.slice(old.length) };
-        this.publishStructs(false);
+        this.publish.publishStructs(false);
         return null;
       }
     }
@@ -338,16 +335,16 @@ export class Owner {
     this.doc.loadTable(t);
     ms.build = performance.now() - t0;
     this.dims = dims;
-    this.voxelsReady = true;
-    this.structsReady = false;
+    this.publish.voxelsReady = true;
+    this.publish.structsReady = false;
     this.verifier.verifiedVersion = -1;
-    this.published.clear();
+    this.publish.clearPublished();
     this.planner = new MeshPlanner(chunkSizeFor(X * Y * Z));
     this.view.selection = [];
     this.selIds.clear();
     this.selChunkKeys = null;
-    this.updateViewBox(true);
-    this.emitState();
+    this.publish.updateViewBox(true);
+    this.publish.emitState();
     // 網格：全量（離 target 近的先）
     this.rebuildAll('main', q.target ?? null);
     this.rebuildAll('selection', null);
@@ -360,10 +357,10 @@ export class Owner {
     this.doc.st.build(t);
     this.doc.markBase();
     ms.structs = performance.now() - t0;
-    this.structsReady = true;
-    this.publishStructs(true);
-    this.emitState();
-    this.emitSummary();
+    this.publish.structsReady = true;
+    this.publish.publishStructs(true);
+    this.publish.emitState();
+    this.publish.emitSummary();
     return { version: this.doc.version, dims, info, ms };
   }
 
@@ -551,83 +548,10 @@ export class Owner {
     // before 的結構可能已經不在 st 裡：用它們上一版占的網格塊（present）補上
     if (changedSel) for (const k of this.present.selection) sel.push(chunkVec(k));
     this.scheduleChunks('selection', dedupe([...chunks, ...sel]), PRIORITY.step);
-    this.updateViewBox(false);
-    this.publishStructs(false);
-    this.emitState();
-    this.emitSummary();
-  }
-
-  // ---------------------------------------------------------------- 發布
-
-  private emitState() {
-    this.emit({
-      event: 'state',
-      version: this.doc.version,
-      voxelsReady: this.voxelsReady,
-      structsReady: this.structsReady,
-      view: this.viewBox,
-      dims: this.dims,
-      chunkSize: this.planner.n,
-      shared: this.pool.shared,
-      helpers: this.pool.size,
-    });
-  }
-
-  private publishStructs(full: boolean) {
-    const list = this.doc.st.list();
-    const now = new Map(list.map((c) => [c.key, c]));
-    const removed: string[] = [];
-    const upserted: Comp[] = [];
-    for (const k of this.published.keys()) if (!now.has(k)) removed.push(k);
-    for (const [k, c] of now) if (full || this.published.get(k) !== c) upserted.push(c);
-    this.published = now;
-    this.emit({ event: 'structs', version: this.doc.version, full, removed, upserted, order: list.map((c) => c.key) });
-  }
-
-  /**
-   * 摘要（各材質格數、和原始不同的格數與外框、可否復原重做）。和原始逐格比要幾十 ms：分段算、中途讓出，
-   * 算完才送（plan v25 工作包 5：讓出期間的查詢在 100 ms 內回覆）。算的途中又有新的一步／復原，舊的放棄、由新的送。
-   */
-  private summarySeq = 0;
-  private emitSummary() {
-    void this.summaryLater(++this.summarySeq);
-  }
-  private async summaryLater(seq: number) {
-    const doc = this.doc;
-    const cur = doc.cur;
-    const counts = new Float64Array(256);
-    for (const c of this.published.values()) counts[c.mat] += c.count;
-    const version = doc.version;
-    const undoable = doc.scen.undo.length;
-    const redoable = doc.scen.redo.length;
-    const g = diffSummarySteps(doc);
-    let t = performance.now();
-    let r = g.next();
-    while (!r.done) {
-      if (performance.now() - t > 8) {
-        await tick();
-        if (seq !== this.summarySeq || doc.cur !== cur) return;
-        t = performance.now();
-      }
-      r = g.next();
-    }
-    this.emit({ event: 'summary', version, counts, diffCount: r.value.count, diffBox: r.value.box, undoable, redoable });
-  }
-
-  /** 顯示視窗＝原始模型四周各加 24 格，聯集目前內容的外框各加 8 格。 */
-  private updateViewBox(force: boolean) {
-    const [X, Y, Z] = this.dims;
-    const v: Box = { x0: -24, y0: -24, z0: -24, x1: X - 1 + 24, y1: Y - 1 + 24, z1: Z - 1 + 24 };
-    const c = this.doc.content();
-    if (c) {
-      v.x0 = Math.min(v.x0, c.x0 - 8);
-      v.y0 = Math.min(v.y0, c.y0 - 8);
-      v.z0 = Math.min(v.z0, c.z0 - 8);
-      v.x1 = Math.max(v.x1, c.x1 + 8);
-      v.y1 = Math.max(v.y1, c.y1 + 8);
-      v.z1 = Math.max(v.z1, c.z1 + 8);
-    }
-    if (force || !sameBox(v, this.viewBox)) this.viewBox = v;
+    this.publish.updateViewBox(false);
+    this.publish.publishStructs(false);
+    this.publish.emitState();
+    this.publish.emitSummary();
   }
 
   // ---------------------------------------------------------------- 網格
@@ -773,10 +697,10 @@ export class Owner {
     const before = this.selIds;
     this.view = { book: v.book, hidden, selection: v.selection.slice() };
     this.resolveSelection();
-    if (!this.voxelsReady) return;
+    if (!this.publish.voxelsReady) return;
     if (bookChanged) this.rebuildAll('main', null);
     else if (mats.length) {
-      if (this.structsReady) this.scheduleChunks('main', this.planner.hiddenChanged(this.table('main'), this.doc.st, mats), PRIORITY.step);
+      if (this.publish.structsReady) this.scheduleChunks('main', this.planner.hiddenChanged(this.table('main'), this.doc.st, mats), PRIORITY.step);
       else this.rebuildAll('main', null);
     }
     const selChanged = before.size !== this.selIds.size || [...before].some((i) => !this.selIds.has(i));
@@ -815,14 +739,14 @@ export class Owner {
           const byId = new Map(snap.infos.map((s) => [s.id, s]));
           st = { byId, structAt: (tt, x, y, z) => doc.st.structAt(tt, x, y, z, snap.owner) };
         }
-        if (!this.structsReady) return [];
+        if (!this.publish.structsReady) return [];
         return pick(doc.pool, t, st, this.view.hidden, { origin: p.origin as Vec3, dir: p.dir as Vec3 }, (p.max as number) ?? 8);
       }
       case 'slice': {
         const q = p as { axis: 0 | 1 | 2; at: number; book?: 'base' | 'cur'; preview?: boolean };
         const table = q.book === 'base' ? doc.base : doc.cur;
         const ov = q.preview && this.session?.valid ? this.session.overlay : null;
-        return slice({ pool: doc.pool, table, base: doc.base, st: doc.st, ov }, q.axis, q.at, this.viewBox, this.structsReady && q.book !== 'base' ? this.selIds : new Set());
+        return slice({ pool: doc.pool, table, base: doc.base, st: doc.st, ov }, q.axis, q.at, this.publish.viewBox, this.publish.structsReady && q.book !== 'base' ? this.selIds : new Set());
       }
       case 'handles': {
         const id = doc.st.idOfKey(p.key as string);

@@ -3,7 +3,7 @@
 這份文件描述「現在的程式怎麼運作」，以 `simple-version` 分支的程式為準。接手的人不必再從歷代計畫（`docs/plan-v*.md`）拼湊。
 程式註解裡的 `plan vNN §x.y` 是「這段設計的來源」，要追原因時再去翻；平常只讀這份文件就夠。
 
-文件裡的檔案路徑都由 `npm run check -- docs` 檢查（跑 `npm run verify` 時會一起跑），搬檔案忘了改文件會被抓到。
+文件裡的檔案路徑都由 `npm run check -- docs` 檢查（跑 `npm run verify` 時會一起跑），搬檔案忘了改文件會被抓到。只改文件或註解時，也要跑 `npm run check -- docs`。
 
 ## 目錄
 
@@ -17,6 +17,20 @@
 8. 怎麼驗證與量測
 9. 已知的限制
 10. 三個常見問題的快速答案
+
+## 名詞表
+
+- **磚**：把整個模型切成 16×16×16 格的小方塊，是資料存放與修改的最小單位。
+- **磚表**：記錄「每個磚的位置對到哪一份內容」的表。不可變：改了就產生新的磚表，舊的留給復原用。
+- **資料片、槽位**：資料池裡一大塊記憶體叫資料片（4 MB），切成很多槽位，一個槽位放一塊磚的內容。沒改到的磚，新舊磚表共用同一個槽位。
+- **名牌**：每一格屬於哪一個「結構」（例如「Si fin 2」）的標記。
+- **片段**：名牌的第一層：同一塊磚裡，同材質、上下左右前後相連的格子。跨磚相連的片段再合成結構。
+- **暫存層**：規則算的時候用的草稿。在磚表上面蓋一層「寫到才複製」的磚，算完才一次寫成新磚表。
+- **讓出**：算到一半先停一下，讓別的訊息（取消、查詢）有機會被處理，再接著算。
+- **交易**：把暫存層的改動寫成新磚表的那一下；只有改到的磚才會複製。
+- **網格塊**：畫 3D 時，把一片區域（例如 32³ 格）的表面合併成一小塊網格。
+- **顯示碼**：每一格「要不要畫、畫成哪種材質」的編號，0＝不畫。網格與選取描邊都由它算。
+- **補丁**：一步之後，名牌「哪些結構換掉了」的紀錄；復原與重做就是把補丁退回或再套上。
 
 ## 1. 全貌：誰跟誰說話
 
@@ -37,7 +51,7 @@
  擁有者 Owner（owner Worker）                            src/core/worker/owner.ts
    │  持有 Doc（資料池、原始／目前的磚表、歷史、名牌）     src/core/doc.ts
    │  ▲
-   │  │  工作：meshChunk、labelSlots、decode…；結果：網格、分群
+   │  │  工作：meshChunk、labelBricks、buildBricks、decode、inspect；結果：網格、分群
    ▼  │
  幫手池 HelperPool → 幫手 ×n（helper Worker）            src/core/worker/pool.ts、helper.ts、jobs.ts
 ```
@@ -53,7 +67,7 @@
   - `summary`：每種材質的格數、和原始的差異、可復原／重做的步數。
   - `structCheck`：名牌對答案的結果（前端不處理，量測頁記進 JSON）。
 - **擁有者 ↔ 幫手**：擁有者把工作排進幫手池（有優先順序）；幫手無狀態，只收工作、回結果。
-  - 共用模式（頁面有跨來源隔離，`crossOriginIsolated`）：幫手直接讀共用的資料片，工作只帶槽位編號。
+  - 共用模式（頁面有跨來源隔離，`crossOriginIsolated`；意思是伺服器送了兩個標頭，瀏覽器才肯讓多個 Worker 共用同一塊記憶體，見 README 的「部署」）：幫手直接讀共用的資料片，工作只帶槽位編號。
   - 複製模式：擁有者先把格子讀好、複製給幫手。
   - 兩種模式的結果必須相同（`check threads` 逐步比對）。
 - 同一份擁有者與幫手的程式也能跑在 Node（`src/core/worker/node-owner.ts`、`src/core/worker/node-helper.ts`）或同一條執行緒（`InlinePool`），給檢查與量測腳本用；傳輸層在 `src/core/worker/transport.ts`。
@@ -74,7 +88,7 @@
 | `src/core/types.ts`、`src/core/flags.ts`、`src/core/testHooks.ts` | 共用型別與常數；開關；測試掛鉤 |
 | `src/core/store/` | **store**：16³ 的磚。`pool`（資料片＋引用計數）、`table`（不可變的磚表）、`txn`（寫入時複製的交易）、`build`（由密集陣列建磚）、`overlayView`（暫存層給網格用的唯讀介面） |
 | `src/core/history/` | **history**：情境（原始、目前、復原、重做、版本號），最多 50 步或 256 MB；`diff` 算和原始的差異 |
-| `src/core/struct/` | **struct**：名牌（結構標記）。兩層：磚內片段（`local`）→ 跨磚相連成結構（`graph`）；一步之後的增量更新（`update.ts` 與 `update/` 八個階段）、名字延續（`names`）、對答案（`verify`）、自動修正（`repair`） |
+| `src/core/struct/` | **struct**：名牌（結構標記）。兩層：磚內片段（`local`）→ 跨磚相連成結構（`graph`）；一步之後的增量更新（`src/core/struct/update.ts` 與 `update/` 八個階段）、名字延續（`names`）、對答案（`verify`）、自動修正（`repair`） |
 | `src/core/edit/` | **edit**：編輯規則與引擎。暫存層 `overlay`、走排 `walk`／`cuts`、逐格規則 `unit`、分段規則 `batch`、引擎 `engine`、操作接口 `ops`、內建操作（`push`、`translate`、`material`）、預覽 `session`、試算 `probe` |
 | `src/core/mesh/` | **mesh**：顯示碼與網格塊的合併（`faces`、`greedy`）、規劃器 `planner`、選取描邊 `outline`、點選 `pick`、箭頭位置 `handles`、切面 `slice`（畫面不用，檢查腳本與指紋還在用） |
 | `src/core/io/` | 檔案：`vti`（讀）、`export`（逐 16 層讀磚寫出 `.vti`／`.npy`） |
@@ -87,13 +101,13 @@
 
 | 檔案 | 管什麼 |
 |---|---|
-| `owner.ts` | 處理函式表（每種請求一個）、一步的流程（`apply`、`finishCommit`、`afterStep`）、顯示設定 |
-| `queue.ts` | 收訊息、寫入排隊、讓出點（取消、唯讀查詢進來）、進度與事件送出 |
-| `preview.ts` | 拖拉預覽的工作階段 |
-| `publish.ts` | 發布 state／structs／summary 事件與顯示視窗 |
-| `meshes.ts` | 網格的排程與送出（含「提早畫主圖層」） |
-| `verifier.ts` | 閒置時名牌對答案與自動修正 |
-| `load.ts` | 載入（解碼、建磚、建名牌）；每一步也用它做磚內分群 |
+| `src/core/worker/owner.ts` | 處理函式表（每種請求一個）、一步的流程（`apply`、`finishCommit`、`afterStep`）、顯示設定 |
+| `src/core/worker/queue.ts` | 收訊息、寫入排隊、讓出點（取消、唯讀查詢進來）、進度與事件送出 |
+| `src/core/worker/preview.ts` | 拖拉預覽的工作階段 |
+| `src/core/worker/publish.ts` | 發布 state／structs／summary 事件與顯示視窗 |
+| `src/core/worker/meshes.ts` | 網格的排程與送出（含「提早畫主圖層」） |
+| `src/core/worker/verifier.ts` | 閒置時名牌對答案與自動修正 |
+| `src/core/worker/load.ts` | 載入（解碼、建磚、建名牌）；每一步也用它做磚內分群 |
 
 ### 允許的相依方向
 
@@ -103,7 +117,27 @@
 - `src/core/store/` 不得 import `struct`、`edit`、`mesh`、`worker`（store 是最底層）。
 - `src/core/struct/`、`src/core/mesh/` 不得 import `edit/`；兩邊都要用的型別放 `src/core/types.ts` 或 `src/core/store/`（例如 `overlayView` 讓 mesh 讀暫存層而不必認識 edit）。
 
-規則沒寫但實際成立的方向（只是慣例，沒有檢查）：`store` ← `history`、`struct`、`edit`、`mesh`、`io` ← `doc` ← `worker`。`worker/` 是最上層，把其他資料夾接起來。
+規則沒寫、但目前程式實際的樣子（只是現況，沒有檢查）：
+
+- `worker/` 在最上面，會用 `src/core/doc.ts` 和其他所有資料夾，把它們接起來。
+- `src/core/doc.ts` 會用 `edit`、`struct`、`history`、`store`。
+- `store` 不用任何其他核心資料夾。
+- `edit` 與 `mesh` 都會用 `struct/graph.ts`（查結構），也都會用 `store`。
+- 有四個檔案只用 `import type` 借 `Doc` 的型別：`src/core/history/diff.ts`、`src/core/struct/verify.ts`、`src/core/edit/session.ts`、`src/core/edit/probe.ts`。
+- `src/core/io/vti.ts` 會用 `src/core/demo.ts` 的型別。
+
+擁有者內部的分層與允許的方向（箭頭＝「可以用」）：
+
+```
+ worker/（owner、queue、preview、publish、meshes、verifier、load、pool）
+    │
+    ├──▶ doc.ts ──▶ edit/ ──▶ struct/ ──▶ store/
+    │         ├────▶ history/ ───────────▶ store/
+    ├──▶ mesh/ ───▶ struct/、store/        （mesh 不能用 edit）
+    └──▶ io/ ─────▶ store/
+ struct/ 不能用 edit/、mesh/；store/ 不能用上面任何一層；
+ 以上全部都不能用 src/pages/、src/ui/。
+```
 
 畫面層（`src/pages/Section3D/`）只從核心拿 `client`、型別、範例表與少數純函式，不碰 `worker/` 內部。`src/ui/` 是不含業務邏輯的小工具（持久化、進度、尺寸拖曳等）。
 
@@ -126,7 +160,7 @@
 6. **提早畫主圖層。** 交易一提交，`src/core/worker/meshes.ts` 的 `beginEarly` 就用新磚表排 `main` 圖層的網格（`flags.earlyMain`），不等名牌。這段期間選取圖層碰到的網格塊先拿掉、改顯示設定的請求延後。
 7. **名牌。** `finishCommit` 分段跑 `PendingCommit.structs()`（`src/core/struct/update.ts`，八個階段：換掉的磚逐格看 → 被碰到的結構 → 節點 → 相連 → 分類 → 投票命名 → 編號 → 補丁）。每個階段之間讓出，**不檢查取消**。換掉的磚太多（512 塊以上）時，磚內分群先交給幫手（`src/core/worker/load.ts` 的 `labelChanged`）。
 8. **歷史。** `PendingCommit.finish` 同步套用名牌補丁，並把這一步推進歷史（`src/core/history/history.ts` 的 `pushStep`）。這一段**不讓出、不可分割**。
-9. **發布。** `afterStep`（`owner.ts`）：重算選取圖層、`publish.ts` 發 `structs`、`state`、`summary`；其餘網格交給幫手池，結果以 `meshes` 事件推回。然後回覆 `StepReply`（版本、做了幾格、被擋的原因、改到的範圍、各階段時間），畫面寫出這一步的說明（`src/pages/Section3D/stepWords.ts`）。
+9. **發布。** `afterStep`（`src/core/worker/owner.ts`）：重算選取圖層、`src/core/worker/publish.ts` 發 `structs`、`state`、`summary`；其餘網格交給幫手池，結果以 `meshes` 事件推回。然後回覆 `StepReply`（版本、做了幾格、被擋的原因、改到的範圍、各階段時間），畫面寫出這一步的說明（`src/pages/Section3D/stepWords.ts`）。
 10. **閒置時對答案。** 最後一個寫入完成後連續閒置 2 秒，`src/core/worker/verifier.ts` 用從頭重建的分組比對增量的名牌（`src/core/struct/verify.ts`）；不一致就自動修正（`src/core/struct/repair.ts`）並重新發布。每個版本最多驗一次，有寫入或預覽進來就放棄。
 
 復原、重做、還原：各是一個寫入請求，走歷史（`Doc.undo`、`Doc.redo`、`Doc.reset`），名牌補丁一起退回；補丁過期時從頭重建名牌，名字沿用。
@@ -137,11 +171,11 @@
 
 | 不變量 | 意思 | 由什麼保護 |
 |---|---|---|
-| 讓出期間讀到的是上一版 | 規則、名牌更新做到一半讓出時，進來的 `pick`、`slice`、`probe` 讀的一定是上一個已提交的版本（`doc.scen.cur`、版本號、名牌在 `finish` 之前都不變） | `npm run check -- threads`：「取消、規劃期間的唯讀查詢」與「讓出期間」；設計在 `src/core/worker/queue.ts` |
+| 讓出期間讀到的是上一版 | 規則、名牌更新做到一半讓出時，進來的 `pick`、`slice`、`probe` 讀的一定是上一個已提交的版本 | `npm run check -- threads`：「取消、規劃期間的唯讀查詢」與「讓出期間」；設計在 `src/core/worker/queue.ts`（`Doc` 的目前磚表、版本號、名牌，在 `PendingCommit.finish` 之前都不變） |
 | 寫入不插隊 | 寫入類請求嚴格依到達順序，一次一個；只有新的 `previewTo` 會取消排著的舊預覽 | `check threads`：四種組合逐步相同、提交中途出錯；`src/core/worker/protocol.ts` 的 `WRITES` |
 | 提早畫的網格等於事後重建 | 交易提交就先排的主圖層網格，和等名牌算完再排的結果每個網格塊都一樣 | `check threads`：「主圖層先畫、名牌後補」（`VOXEL_EARLY_MAIN` 開／關對照） |
 | 分段結果等於逐格 | 一段做好幾格的結果，和一格一格做完全相同（內容、標記、外框） | `check edit`：「分段 開＝關」雙跑與「預覽拖到 8、拖回 3、再到 6」；斷言模式 `flags.batchAssert` 每一段都用逐格重做比對 |
-| 增量名牌等於從頭重建 | 每一步之後，增量更新的結構分組（片段、mat、count、bbox）和用同一張磚表從頭建的相同 | `check struct`：「增量＝從頭建」；執行時的閒置對答案（`verifier.ts`）；「弄壞名牌，對答案要抓得到」 |
+| 增量名牌等於從頭重建 | 每一步之後，增量更新的結構分組（片段、mat、count、bbox）和用同一張磚表從頭建的相同 | `check struct`：「增量＝從頭建」；執行時的閒置對答案（`src/core/worker/verifier.ts`）；「弄壞名牌，對答案要抓得到」 |
 | 預覽等於直接套用 | 預覽拖來拖去再提交，結果和直接 `apply` 相同 | `check edit`：「預覽＝直接套用」 |
 | 結果不變（指紋） | 固定案例與隨機操作的體素、結構、key、每步結果的指紋不變 | `check golden`，指紋檔在 `scripts/golden/`（只能新增，不能重產） |
 | 磚表與歷史一致 | 引用計數、正規化（整塊同材質）、復原重做回到原樣 | `check store`；`src/core/history/history.ts` 的 `checkInvariants` |
@@ -157,7 +191,11 @@
 
 ### 外推、內縮、平移各做什麼
 
-- **外推一格**：對結構的每一排，從切口外一格往外走，一直走到「再碰到結構自己」或「內容外框外一格」為止。這一段是「跟著動的」（中間的空氣、空洞也算），整段往外移一格，位移由這一段**最外面那一格空的**吸收；切口外一格補上結構自己的材質。資料沒有邊界，內容外框外一定是空氣，所以只有「碰到結構自己而中間沒有空」才會擋住。
+- **外推一格**（對結構的每一排）：
+  - 從切口外一格往外走，走到「再碰到結構自己」或「內容外框外一格」就停。這一段是「跟著動的」，中間的空氣、空洞也算。
+  - 整段往外移一格，位移由這一段**最外面那一格空的**吸收；切口外一格補上結構自己的材質。
+  - 只有「碰到結構自己、而且中間一格空的都沒有」才會被擋住（內容外框外一定是空氣，所以不會被邊界擋）。
+  - 小例子：一排由內到外是 `A A A 空 B B 空`（A 是要推的結構，最後一個 A 就是切口），外推一格後變成 `A A A A 空 B B`：多出的 A 補在切口外，B 整段往外移一格，吸收位移的是 B 後面那個空。
 - **內縮一格**：反過來。切口那一格拿掉，外面跟著動的那一段往內移一格，最外面那一格空的多一格；碰到結構自己而中間沒有空的，空出來的那一格變空氣。可以一路縮到結構消失（畫面會先問）。
 - **平移一格**：前面那一面外推一格，加後面那一面內縮一格。
 - 多格就是重複做一格；多選時每一格對每個結構依序做，大家停在同一個格數。一格有任何一排被擋，**整面不做**，整個動作停在已經做完的格數。
@@ -173,10 +211,10 @@
 
 ### 一段怎麼預測
 
-推 k 格時如果每一格都重新找排，很慢。分段（`src/core/edit/batch.ts`）的做法：
+結論：推 k 格時，只要「要動的排」每一格都是同一組，就不必每格重新找，一次算好、一次寫完。分段（`src/core/edit/batch.ts`）怎麼知道「還是同一組」：
 
-1. 第一格照常做 `pushCuts`，並把擴散時「真的讀了格子的每一個判斷」記下來（`VisitLog`）。
-2. 推算這組排還能連續用幾格：第 t 格時，同一個判斷讀的格子位置是原位置往移動方向偏 t 格，而那格的內容可以從現在的內容讀出來；判斷結果會變的那一格，就是這一段的終點（`segmentLen`）。結構自己的排，內縮時還要確認切口往內第 t 格還是自己。
+1. 第一格照常做 `pushCuts`，並把擴散時每一個「判斷」記下來（`VisitLog`）。一個「判斷」＝「看某一排旁邊的那一格，決定這一排要不要跟著動」，記下看了哪一格、結果是要還是不要。
+2. 推算這組排還能連續用幾格：每推一格，所有的切口都移一格，所以第 t 格時同一個判斷看的格子，就是原位置往移動方向偏 t 格，那格的內容可以從現在的內容直接讀出來。哪一格的判斷結果會和第一格不同，那一格就是這一段的終點（`segmentLen`）。結構自己的排，內縮時還要確認切口往內第 t 格還是自己。
 3. 整段一次寫完。外推等於「切口外插入 k 格切口的內容」，內縮等於「拿掉切口往內的 k 格」。
 4. 平移是前面外推加後面內縮：兩邊各自推算段長，另外要每一條線上兩邊讀寫的範圍不重疊（`translateK`），段長取三者最小。
 5. 結果和逐格完全相同；只剩一格時照逐格路徑。
@@ -202,7 +240,7 @@
 
 ## 7. 開關與測試掛鉤
 
-環境變數**只在** `src/core/flags.ts`、`src/core/testHooks.ts` 讀一次；其他地方一律讀這兩個物件。
+`src/` 裡的環境變數**只在** `src/core/flags.ts`、`src/core/testHooks.ts` 讀一次；其他地方一律讀這兩個物件。腳本（`scripts/`、`bench/`）自己另有環境變數，例如 `CHECK_TIMING`、`THREADS_ONLY`（只跑 `check threads` 的 `early` 或 `verify` 幾項）、`THREADS_REPEAT`（重複幾次找時序問題）、`VOXEL_CHECK_HELPERS`。
 
 `src/core/flags.ts` 的 `flags`：
 
@@ -230,7 +268,7 @@
 
 ### `npm run verify`
 
-一個指令跑完所有把關（`package.json`）：`typecheck`（`tsc -b` 加上 `tsconfig.scripts.json`，連 `scripts/` 也檢查）→ `lint`（ESLint，含上面的分層規則，`--max-warnings 0`）→ `vite build` → `npm run check`（全部檢查，約 5 分鐘）。**任何一步失敗都不要提交。** 只改文件或註解時，跑 `npm run typecheck` 與 `npm run lint` 就夠。
+一個指令跑完所有把關（`package.json`）：`typecheck`（`tsc -b` 加上 `tsconfig.scripts.json`，連 `scripts/` 也檢查）→ `lint`（ESLint，含上面的分層規則，`--max-warnings 0`）→ `vite build` → `npm run check`（全部檢查，約 5 分鐘）。**任何一步失敗都不要提交。** 只改文件或註解時，跑 `npm run typecheck`、`npm run lint` 與 `npm run check -- docs` 就夠。
 
 ### `npm run check -- <名稱>`（`scripts/check.ts`）
 
@@ -250,7 +288,7 @@
 
 ### `CHECK_TIMING`
 
-少數檢查有牆上時間的門檻（例如讓出期間最慢的查詢回覆）。時間和機器核心數有關，所以預設只印出 `⚠` 標記、不算失敗；設 `CHECK_TIMING=strict`（例如 `CHECK_TIMING=strict npm run check -- threads`）才會算失敗。在 2 核機器或幫手數設成 1 時要用 strict 驗證。
+少數檢查有時間的門檻（例如讓出期間最慢的查詢回覆要在幾毫秒以內，量的是實際花的秒數）。時間和機器核心數有關，所以預設只印出 `⚠` 標記、不算失敗；設 `CHECK_TIMING=strict`（例如 `CHECK_TIMING=strict npm run check -- threads`）才會算失敗。改到讓出或查詢延遲的程式時，用 `CHECK_TIMING=strict` 跑一次 `check threads`（在 2 核機器或幫手數設成 1 時尤其要跑）。
 
 ### 指紋的規則
 
@@ -274,7 +312,7 @@
 
 ## 9. 已知的限制
 
-- **規則會把整排推到內容的邊緣。** 外推時跟著動的那一段一路走到內容邊緣（沒有裁切範圍），所以大模型上一步改到的體素很多、會比較慢；而且跟著動的結構如果只有一部分對到被推的面，只有那一部分會動，結構會出現段差。
+- **規則會把整排推到內容的邊緣。** 外推時跟著動的那一段一路走到內容邊緣（不會中途停下），所以大模型上一步改到的體素很多、會比較慢；而且跟著動的結構如果只有一部分對到被推的面，只有那一部分會動，結構會出現高低不平的階梯。
 - **一格只能有一種材質。** 沒有混合比例；`.vti` 若是每種材質一個比例陣列，載入時每格取比例最大的那一種。
 - **目標筆電尚未量測。** 所有秒數都來自容器（2 核或 4 核的雲端機器、Node），只有比例有意義；`flags` 裡的預設值（幫手先領的個數、準備輸入的時間上限）還沒有用目標機器驗證。
 - **切面 `src/core/mesh/slice.ts` 與 `client.slice` 畫面沒有用**（2D 編輯已拿掉），只有檢查腳本與指紋在用，保留是為了之後要加回 2D 不必重寫。
@@ -282,7 +320,7 @@
 
 ## 10. 三個常見問題的快速答案
 
-**一步編輯經過哪些檔案？** 見第 3 節。簡述：`src/pages/Section3D/previewDrag.ts` → `src/core/client.ts` → `src/core/worker/preview.ts` → `src/core/edit/session.ts` → `src/core/edit/engine.ts`（規則在 `src/core/edit/unit.ts`、`src/core/edit/cuts.ts`、`src/core/edit/batch.ts`）→ `src/core/doc.ts`（交易）→ `src/core/store/txn.ts` → `src/core/worker/meshes.ts`（提早畫）→ `src/core/struct/update.ts`（名牌）→ `src/core/history/history.ts`（歷史）→ `src/core/worker/publish.ts`（發布）→ `src/core/worker/verifier.ts`（閒置對答案）。
+**一步編輯經過哪些檔案？** 見第 3 節。簡述：`src/pages/Section3D/previewDrag.ts` → `src/pages/Section3D/useCommitQueue.ts`（放開時的提交）→ `src/core/client.ts` → `src/core/worker/owner.ts`（`apply`、`finishCommit`、`afterStep` 串起整條流程）→ `src/core/worker/preview.ts` → `src/core/edit/session.ts` → `src/core/edit/engine.ts`（規則在 `src/core/edit/unit.ts`、`src/core/edit/cuts.ts`、`src/core/edit/batch.ts`）→ `src/core/doc.ts`（交易）→ `src/core/store/txn.ts` → `src/core/worker/meshes.ts`（提早畫）→ `src/core/struct/update.ts`（名牌）→ `src/core/history/history.ts`（歷史）→ `src/core/worker/publish.ts`（發布）→ `src/core/worker/verifier.ts`（閒置對答案）。
 
 **加一種操作要改哪裡？** 見第 6 節。核心只要新增一個 `src/core/edit/<名稱>.ts`，並在 `src/core/edit/builtin.ts` 登記；要讓畫面能用，再加 `src/core/types.ts`、`src/pages/Section3D/useEditOps.ts`、`src/pages/Section3D/stepWords.ts`；最後補檢查。
 
